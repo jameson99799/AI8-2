@@ -37,7 +37,7 @@ const {
     openAiToAnthropicChunk,
     openAiToAnthropicResponse,
 } = require("./lib/anthropic-format");
-const { buildFreeGptClient, buildGptAllClient, buildLssClient, fetchAggregatedModels, invalidateModelPool, isChannelCustomModel, isLssChatModel, proxyToCustomChannel, resolveTargetChannel, isBlacklisted } = require("./lib/channel-manager");
+const { buildFreeGptClient, buildGptAllClient, buildLssClient, buildUnlimitedAiClient, fetchAggregatedModels, invalidateModelPool, isChannelCustomModel, isLssChatModel, proxyToCustomChannel, resolveTargetChannel, isBlacklisted, UNLIMITAI_CHANNEL_NAME } = require("./lib/channel-manager");
 const toolMarker = require("./lib/tool-marker");
 const { initHttpPool } = require("./lib/http-pool");
 
@@ -71,6 +71,11 @@ const freegptClientState = {
 };
 
 const lssClientState = {
+    instance: null,
+    signature: "",
+};
+
+const unlimitedaiClientState = {
     instance: null,
     signature: "",
 };
@@ -148,6 +153,8 @@ app.put("/admin/api/config", requireAdminAuth, (req, res) => {
         "gptallCustomModels",
         "freegptCustomModels",
         "lsshirtaiCustomModels",
+        "unlimitedaiCustomModels",
+        "unlimitedaiEnabled",
         "customChannels",
     ]);
     if (changedKeys.some(key => CUSTOM_MODEL_KEYS.has(key))) {
@@ -474,6 +481,12 @@ async function handleChatCompletion(req, res, body) {
         // lsshirtai is a text-only channel: tools are deliberately ignored,
         // and no tool-marker prompt or tool_calls output is produced.
         return handleLssChatCompletion(req, res, actualModel, body, config);
+    }
+
+    if (targetChannel?.protocol === UNLIMITAI_CHANNEL_NAME) {
+        // UnlimitedAI is driven through its web session protocol; tools are
+        // not available on that endpoint.
+        return handleUnlimitedAiChatCompletion(req, res, actualModel, body, config);
     }
 
     if (targetChannel) {
@@ -1629,6 +1642,186 @@ async function handleFreeGptChatCompletion(req, res, model, body, config) {
     );
 }
 
+function getUnlimitedAiClient() {
+    const config = getConfig();
+    const signature = JSON.stringify([
+        config.unlimitedaiBaseUrl,
+        config.unlimitedaiCookies,
+        config.unlimitedaiDefaultModel,
+        config.unlimitedaiRequestTimeoutMs,
+    ]);
+    if (!unlimitedaiClientState.instance || unlimitedaiClientState.signature !== signature) {
+        if (!Array.isArray(config.unlimitedaiCookies) || config.unlimitedaiCookies.length === 0) {
+            throw createHttpError(
+                502,
+                "UnlimitedAI channel is not configured: paste a browser session cookie in the admin settings first."
+            );
+        }
+        unlimitedaiClientState.instance = buildUnlimitedAiClient(config);
+        unlimitedaiClientState.signature = signature;
+    }
+    return unlimitedaiClientState.instance;
+}
+
+async function handleUnlimitedAiChatCompletion(req, res, model, body, config) {
+    const client = getUnlimitedAiClient();
+    const created = Math.floor(Date.now() / 1000);
+    const completionId = randomId("chatcmpl");
+    const requestModel = String(body.model || model || config.unlimitedaiDefaultModel || "").trim();
+    const actualModel = String(model || requestModel || config.unlimitedaiDefaultModel || "chat-model").trim();
+    const messages = Array.isArray(body.messages) ? body.messages : [];
+    if (messages.length === 0) {
+        throw createHttpError(400, "messages must be a non-empty array.");
+    }
+
+    const abortController = new AbortController();
+    req.on("close", () => abortController.abort());
+
+    if (body.stream) {
+        let streamedContent = "";
+
+        res.status(200);
+        res.setHeader("Cache-Control", "no-cache, no-transform");
+        res.setHeader("Connection", "keep-alive");
+        res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+        if (typeof res.flushHeaders === "function") {
+            res.flushHeaders();
+        }
+
+        writeSse(
+            res,
+            buildChatCompletionChunk({
+                created,
+                delta: { content: "", role: "assistant" },
+                id: completionId,
+                model: requestModel,
+            })
+        );
+
+        try {
+            await client.streamChatCompletion(
+                {
+                    messages,
+                    model: actualModel,
+                    signal: abortController.signal,
+                    timeoutMs: STREAM_TIMEOUT_MS,
+                },
+                {
+                    onText(chunk) {
+                        streamedContent += chunk;
+                        writeSse(
+                            res,
+                            buildChatCompletionChunk({
+                                created,
+                                delta: { content: chunk },
+                                id: completionId,
+                                model: requestModel,
+                            })
+                        );
+                    },
+                    onReasoning(chunk) {
+                        writeSse(
+                            res,
+                            buildChatCompletionChunk({
+                                created,
+                                delta: { reasoning_content: chunk },
+                                id: completionId,
+                                model: requestModel,
+                            })
+                        );
+                    },
+                }
+            );
+        } catch (error) {
+            if (abortController.signal.aborted) {
+                res.end();
+                return;
+            }
+            logger.warn("UnlimitedAI stream failed", {
+                model: actualModel,
+                status: error.status,
+                error: error.message,
+            });
+            res.write(buildSseErrorEvent(error, requestModel));
+            res.write("data: [DONE]\n\n");
+            res.end();
+            return;
+        }
+
+        writeSse(
+            res,
+            buildChatCompletionChunk({
+                created,
+                delta: {},
+                finishReason: "stop",
+                id: completionId,
+                model: requestModel,
+            })
+        );
+
+        if (body?.stream_options?.include_usage) {
+            writeSse(
+                res,
+                buildChatCompletionChunk({
+                    created,
+                    delta: {},
+                    finishReason: null,
+                    id: completionId,
+                    model: requestModel,
+                    usage: normalizeUsage({ useTokens: streamedContent.length }),
+                })
+            );
+        }
+
+        res.write("data: [DONE]\n\n");
+        res.end();
+        return;
+    }
+
+    let result;
+    try {
+        result = await client.streamChatCompletion({
+            messages,
+            model: actualModel,
+            signal: abortController.signal,
+            timeoutMs: STREAM_TIMEOUT_MS,
+        });
+    } catch (error) {
+        if (abortController.signal.aborted) {
+            throw createHttpError(499, "Request aborted.");
+        }
+        logger.warn("UnlimitedAI request failed", {
+            model: actualModel,
+            status: error.status,
+            error: error.message,
+        });
+        throw error;
+    }
+
+    const content = String(result?.text || "").trim();
+    if (!content) {
+        logger.warn("UnlimitedAI returned an empty response", { model: actualModel });
+        throw createHttpError(502, "UnlimitedAI returned an empty response.");
+    }
+    const images = extractAi8Images(content);
+
+    res.json(
+        buildChatCompletion({
+            content,
+            created,
+            id: completionId,
+            images,
+            metadata: buildAi8Metadata({
+                channel: UNLIMITAI_CHANNEL_NAME,
+                imageCount: images.length,
+            }),
+            model: requestModel,
+            reasoningContent: result?.reasoning || null,
+            usage: normalizeUsage({ useTokens: content.length }),
+        })
+    );
+}
+
 async function handleLssChatCompletion(req, res, model, body, config) {
     const lssClient = getLssClient();
     const created = Math.floor(Date.now() / 1000);
@@ -2302,6 +2495,10 @@ function buildRuntimeSnapshot(req) {
             gptall_ready: Boolean(config.gptallAuthToken) && config.gptallEnabled !== false,
             freegpt_ready: Boolean(config.freegptUuid) && config.freegptEnabled !== false,
             lsshirtai_ready: Boolean(config.lsshirtaiAuthToken) && config.lsshirtaiEnabled === true,
+            unlimitedai_ready:
+                Array.isArray(config.unlimitedaiCookies) &&
+                config.unlimitedaiCookies.length > 0 &&
+                config.unlimitedaiEnabled === true,
         },
         config: {
             ai8_base_url: config.ai8BaseUrl,
@@ -2368,6 +2565,10 @@ function buildEffectiveConfigSummary(config) {
         lsshirtai_enabled: config.lsshirtaiEnabled ?? false,
         lsshirtai_base_url: config.lsshirtaiBaseUrl,
         lsshirtai_default_model: config.lsshirtaiDefaultModel,
+        unlimitedai_configured: Array.isArray(config.unlimitedaiCookies) && config.unlimitedaiCookies.length > 0,
+        unlimitedai_enabled: config.unlimitedaiEnabled ?? false,
+        unlimitedai_base_url: config.unlimitedaiBaseUrl,
+        unlimitedai_default_model: config.unlimitedaiDefaultModel,
     };
 }
 

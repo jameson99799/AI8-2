@@ -3,10 +3,14 @@
 const GptAllClient = require("./gptall-client");
 const FreeGptClient = require("./freegpt-client");
 const AI8Client = require("./ai8-client");
+const UnlimitedAIClient = require("./unlimitedai-client");
 const { AI8_DRAW_MODELS } = AI8Client;
 
 const LSS_CHANNEL_NAME = "lsshirtai";
 const LSS_MODEL_SUFFIX = `【${LSS_CHANNEL_NAME}】`;
+
+const UNLIMITAI_CHANNEL_NAME = "unlimitedai";
+const UNLIMITAI_MODEL_SUFFIX = `【${UNLIMITAI_CHANNEL_NAME}】`;
 
 // lsshirtai's catalog is a chat-model list, but it also exposes image,
 // video, realtime, audio and embedding entries. Those cannot be driven
@@ -75,6 +79,45 @@ function buildLssClient(config) {
         defaultModel: config.lsshirtaiDefaultModel,
         requestTimeoutMs: config.lsshirtaiRequestTimeoutMs,
         xAppVersion: config.lsshirtaiXAppVersion,
+    });
+}
+
+function unlimitedaiModelIdMatches(list, modelId) {
+    const id = String(modelId || "").trim();
+    if (!id) {
+        return false;
+    }
+    return (Array.isArray(list) ? list : []).some(item => String(item || "").trim() === id);
+}
+
+function toUnlimitedAiAggregatedModel(model) {
+    const origId = String(model?.value || model?.model || model?.id || "").trim();
+    if (!origId) {
+        return null;
+    }
+
+    const value = `${origId}${UNLIMITAI_MODEL_SUFFIX}`;
+    return {
+        label: value,
+        value,
+        origId,
+        channel: UNLIMITAI_CHANNEL_NAME,
+        attr: { providerName: UNLIMITAI_CHANNEL_NAME, capabilities: { tools: false } },
+        _source: UNLIMITAI_CHANNEL_NAME,
+        _actualModel: origId,
+        _isToolSupported: false,
+    };
+}
+
+function buildUnlimitedAiClient(config) {
+    if (!config || !Array.isArray(config.unlimitedaiCookies) || config.unlimitedaiCookies.length === 0) {
+        throw new Error("UNLIMITAI_COOKIES is not configured.");
+    }
+    return new UnlimitedAIClient({
+        baseUrl: config.unlimitedaiBaseUrl,
+        cookies: config.unlimitedaiCookies,
+        defaultModel: config.unlimitedaiDefaultModel,
+        requestTimeoutMs: config.unlimitedaiRequestTimeoutMs,
     });
 }
 
@@ -153,6 +196,16 @@ function getLssModelClient(config) {
     return cachedChannelModelClient("lsshirtai", signature, () => buildLssClient(config));
 }
 
+function getUnlimitedAiModelClient(config) {
+    const signature = [
+        config.unlimitedaiBaseUrl,
+        (config.unlimitedaiCookies || []).join("\n"),
+        config.unlimitedaiDefaultModel,
+        config.unlimitedaiRequestTimeoutMs,
+    ].join("|");
+    return cachedChannelModelClient("unlimitedai", signature, () => buildUnlimitedAiClient(config));
+}
+
 // Manually added model names ("custom models") are kept per channel so the
 // admin can expose upstream models that the catalog fetch misses. They are
 // merged into the aggregated pool on every read and bypass the channel
@@ -162,6 +215,7 @@ const CUSTOM_MODEL_SUFFIX = {
     gptall: "【gpt-all】",
     freegpt: "【freegpt】",
     [LSS_CHANNEL_NAME]: LSS_MODEL_SUFFIX,
+    [UNLIMITAI_CHANNEL_NAME]: UNLIMITAI_MODEL_SUFFIX,
 };
 
 function customModelConfigList(config, source) {
@@ -177,6 +231,9 @@ function customModelConfigList(config, source) {
     if (source === LSS_CHANNEL_NAME) {
         return Array.isArray(config.lsshirtaiCustomModels) ? config.lsshirtaiCustomModels : [];
     }
+    if (source === UNLIMITAI_CHANNEL_NAME) {
+        return Array.isArray(config.unlimitedaiCustomModels) ? config.unlimitedaiCustomModels : [];
+    }
     const channel = (config.customChannels || []).find(c => c.name === source);
     return Array.isArray(channel?.customModels) ? channel.customModels : [];
 }
@@ -190,6 +247,9 @@ function isChannelCustomModel(config, source, modelId) {
     const list = customModelConfigList(config, source);
     if (source === LSS_CHANNEL_NAME) {
         return lssModelIdMatches(list, name);
+    }
+    if (source === UNLIMITAI_CHANNEL_NAME) {
+        return unlimitedaiModelIdMatches(list, name);
     }
     return list.includes(name);
 }
@@ -247,6 +307,15 @@ function buildCustomModelEntry(config, source, name) {
         aggregated._custom = true;
         return aggregated;
     }
+    if (source === UNLIMITAI_CHANNEL_NAME) {
+        const aggregated = toUnlimitedAiAggregatedModel({ value: trimmed });
+        if (!aggregated) {
+            return null;
+        }
+        aggregated.attr = { ...aggregated.attr, custom: true };
+        aggregated._custom = true;
+        return aggregated;
+    }
 
     const channel = (config.customChannels || []).find(c => c.name === source);
     if (!channel) {
@@ -272,6 +341,7 @@ function withCustomModels(models, config) {
         "gptall",
         "freegpt",
         LSS_CHANNEL_NAME,
+        UNLIMITAI_CHANNEL_NAME,
         ...(config.customChannels || []).map(channel => channel.name),
     ];
 
@@ -335,6 +405,19 @@ function findCustomModelRoute(requestModel, config) {
     ) {
         return {
             targetChannel: { protocol: LSS_CHANNEL_NAME, name: LSS_CHANNEL_NAME },
+            actualModel: name,
+            toolSupported: false,
+        };
+    }
+
+    if (
+        config.unlimitedaiEnabled === true &&
+        Array.isArray(config.unlimitedaiCookies) &&
+        config.unlimitedaiCookies.length > 0 &&
+        isChannelCustomModel(config, UNLIMITAI_CHANNEL_NAME, name)
+    ) {
+        return {
+            targetChannel: { protocol: UNLIMITAI_CHANNEL_NAME, name: UNLIMITAI_CHANNEL_NAME },
             actualModel: name,
             toolSupported: false,
         };
@@ -506,6 +589,14 @@ async function aggregateUpstreamModels(client, config, logger, forAdmin = false,
         );
     }
 
+    // UnlimitedAI publishes no model catalog; its model list is built in.
+    // Admin listings can preview it before the channel is enabled.
+    const unlimitedaiRequested =
+        config.unlimitedaiEnabled === true || forAdmin === true;
+    if (unlimitedaiRequested) {
+        fetchTasks.push(Promise.resolve(UnlimitedAIClient.UNLIMITAI_MODELS.map(model => ({ ...model }))));
+    }
+
     const customChannelTasks = (config.customChannels || [])
         .filter(channel => channel.enabled)
         .map(channel => fetchCustomChannelModels(channel, logger));
@@ -526,6 +617,7 @@ async function aggregateUpstreamModels(client, config, logger, forAdmin = false,
     let gptallModels = gptallRequested ? results[offset++] || [] : [];
     let freegptModels = freegptRequested ? results[offset++] || [] : [];
     const lssModels = lssRequested ? results[offset++] || [] : [];
+    const unlimitedaiModels = unlimitedaiRequested ? results[offset++] || [] : [];
     const customResults = results.slice(offset);
     if (!Array.isArray(gptallModels)) {
         gptallModels = [];
@@ -614,6 +706,18 @@ async function aggregateUpstreamModels(client, config, logger, forAdmin = false,
         }
     }
 
+    for (const unlimitedaiModel of (unlimitedaiModels || [])) {
+        const aggregated = toUnlimitedAiAggregatedModel(unlimitedaiModel);
+        if (
+            aggregated &&
+            !allModels.some(
+                m => m._source === UNLIMITAI_CHANNEL_NAME && m.origId === aggregated.origId
+            )
+        ) {
+            allModels.push(aggregated);
+        }
+    }
+
     for (const { channel, models } of customResults) {
         for (const m of models) {
             if (!m || m.id === undefined || m.id === null) continue;
@@ -665,6 +769,10 @@ function filterCachedModels(models, config, forAdmin) {
                 if (config.lsshirtaiEnabled !== true) return false;
                 return !lssModelIdMatches(config.lsshirtaiBlacklistedModels, m.origId);
             }
+            if (m._source === UNLIMITAI_CHANNEL_NAME) {
+                if (config.unlimitedaiEnabled !== true) return false;
+                return !unlimitedaiModelIdMatches(config.unlimitedaiBlacklistedModels, m.origId);
+            }
             const channel = (config.customChannels || []).find(c => c.name === m._source);
             if (!channel || !channel.enabled) return false;
             return !(Array.isArray(channel.blacklistedModels) ? channel.blacklistedModels : []).includes(m.origId);
@@ -698,6 +806,14 @@ function filterCachedModels(models, config, forAdmin) {
             if (lssBlacklist !== null && lssModelIdMatches(lssBlacklist, m.origId)) return false;
             return true;
         }
+        if (m._source === UNLIMITAI_CHANNEL_NAME) {
+            if (config.unlimitedaiEnabled !== true) return false;
+            const unlimitedaiWhitelist = Array.isArray(config.unlimitedaiAllowedModels) && config.unlimitedaiAllowedModels.length > 0 ? config.unlimitedaiAllowedModels : null;
+            if (unlimitedaiWhitelist !== null && !unlimitedaiModelIdMatches(unlimitedaiWhitelist, m.origId)) return false;
+            const unlimitedaiBlacklist = Array.isArray(config.unlimitedaiBlacklistedModels) && config.unlimitedaiBlacklistedModels.length > 0 ? config.unlimitedaiBlacklistedModels : null;
+            if (unlimitedaiBlacklist !== null && unlimitedaiModelIdMatches(unlimitedaiBlacklist, m.origId)) return false;
+            return true;
+        }
         const channel = (config.customChannels || []).find(c => c.name === m._source);
         if (!channel) return false;
         if (!channel.enabled) return false;
@@ -721,6 +837,10 @@ function isBlacklisted(requestModel, config, targetChannel) {
     if (targetChannel && targetChannel.name === LSS_CHANNEL_NAME) {
         const list = Array.isArray(config.lsshirtaiBlacklistedModels) ? config.lsshirtaiBlacklistedModels : [];
         return lssModelIdMatches(list, requestModel);
+    }
+    if (targetChannel && targetChannel.name === UNLIMITAI_CHANNEL_NAME) {
+        const list = Array.isArray(config.unlimitedaiBlacklistedModels) ? config.unlimitedaiBlacklistedModels : [];
+        return unlimitedaiModelIdMatches(list, requestModel);
     }
     if (targetChannel) {
         const list = Array.isArray(targetChannel.blacklistedModels) ? targetChannel.blacklistedModels : [];
@@ -780,6 +900,13 @@ async function resolveTargetChannelUncached(requestModel, config, client, logger
                 toolSupported: false,
             };
         }
+        if (channelName === UNLIMITAI_CHANNEL_NAME || channelName === "unlimited") {
+            return {
+                targetChannel: { protocol: UNLIMITAI_CHANNEL_NAME, name: UNLIMITAI_CHANNEL_NAME },
+                actualModel,
+                toolSupported: false,
+            };
+        }
     }
 
     // 1.5 Bare model names added manually to a channel route directly from
@@ -807,6 +934,10 @@ async function resolveTargetChannelUncached(requestModel, config, client, logger
             actualModel = cached._actualModel || requestModel;
         } else if (cached && cached._source === LSS_CHANNEL_NAME && config.lsshirtaiEnabled === true) {
             targetChannel = { protocol: LSS_CHANNEL_NAME, name: LSS_CHANNEL_NAME };
+            actualModel = cached._actualModel || requestModel;
+            toolSupported = false;
+        } else if (cached && cached._source === UNLIMITAI_CHANNEL_NAME && config.unlimitedaiEnabled === true) {
+            targetChannel = { protocol: UNLIMITAI_CHANNEL_NAME, name: UNLIMITAI_CHANNEL_NAME };
             actualModel = cached._actualModel || requestModel;
             toolSupported = false;
         } else if (cached && cached._source !== "ai8") {
@@ -1188,4 +1319,4 @@ async function proxyToCustomChannel(req, res, targetChannel, actualModel, body, 
     }
 }
 
-module.exports = { buildGptAllClient, buildFreeGptClient, buildLssClient, clearResolutionCache, fetchAggregatedModels, invalidateModelPool, isChannelCustomModel, isLssChatModel, toLssAggregatedModel, withCustomModels, proxyToCustomChannel, resolveTargetChannel, isBlacklisted, filterCachedModels, sanitizeToolSchemas, getChannelKeys, pickChannelKey, isChannelKeyRotationEnabled, LSS_CHANNEL_NAME, LSS_MODEL_SUFFIX };
+module.exports = { buildGptAllClient, buildFreeGptClient, buildLssClient, buildUnlimitedAiClient, clearResolutionCache, fetchAggregatedModels, invalidateModelPool, isChannelCustomModel, isLssChatModel, toLssAggregatedModel, toUnlimitedAiAggregatedModel, withCustomModels, proxyToCustomChannel, resolveTargetChannel, isBlacklisted, filterCachedModels, sanitizeToolSchemas, getChannelKeys, pickChannelKey, isChannelKeyRotationEnabled, LSS_CHANNEL_NAME, LSS_MODEL_SUFFIX, UNLIMITAI_CHANNEL_NAME, UNLIMITAI_MODEL_SUFFIX };

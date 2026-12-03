@@ -60,6 +60,13 @@ const elements = {
     lsshirtaiBlacklistedModels: document.getElementById("lsshirtaiBlacklistedModels"),
     lsshirtaiRequestTimeoutMs: document.getElementById("lsshirtaiRequestTimeoutMs"),
     lsshirtaiDeleteSessionAfterResponse: document.getElementById("lsshirtaiDeleteSessionAfterResponse"),
+    unlimitedaiEnabled: document.getElementById("unlimitedaiEnabled"),
+    unlimitedaiBaseUrl: document.getElementById("unlimitedaiBaseUrl"),
+    unlimitedaiCookies: document.getElementById("unlimitedaiCookies"),
+    unlimitedaiDefaultModel: document.getElementById("unlimitedaiDefaultModel"),
+    unlimitedaiAllowedModels: document.getElementById("unlimitedaiAllowedModels"),
+    unlimitedaiBlacklistedModels: document.getElementById("unlimitedaiBlacklistedModels"),
+    unlimitedaiRequestTimeoutMs: document.getElementById("unlimitedaiRequestTimeoutMs"),
     
     // Import / Export
     exportConfigBtn: document.getElementById("exportConfigBtn"),
@@ -308,6 +315,13 @@ async function saveGlobalConfig() {
             lsshirtaiBlacklistedModels: elements.lsshirtaiBlacklistedModels.value.trim(),
             lsshirtaiRequestTimeoutMs: toNumberString(elements.lsshirtaiRequestTimeoutMs.value),
             lsshirtaiDeleteSessionAfterResponse: elements.lsshirtaiDeleteSessionAfterResponse.value === "true",
+            unlimitedaiEnabled: elements.unlimitedaiEnabled.value === "true",
+            unlimitedaiBaseUrl: elements.unlimitedaiBaseUrl.value.trim(),
+            unlimitedaiCookies: elements.unlimitedaiCookies.value,
+            unlimitedaiDefaultModel: elements.unlimitedaiDefaultModel.value.trim(),
+            unlimitedaiAllowedModels: elements.unlimitedaiAllowedModels.value.trim(),
+            unlimitedaiBlacklistedModels: elements.unlimitedaiBlacklistedModels.value.trim(),
+            unlimitedaiRequestTimeoutMs: toNumberString(elements.unlimitedaiRequestTimeoutMs.value),
         };
 
         const response = await requestJson("/admin/api/config", {
@@ -426,6 +440,37 @@ function renderChannelsList() {
         </div>
     `;
     elements.channelsList.insertAdjacentHTML('beforeend', lssChannelHTML);
+
+    // Virtual Channel for UnlimitedAI
+    const unlimitedaiEnabled = state.config.unlimitedaiEnabled === true;
+    const unlimitedaiCookieCount = String(state.config.unlimitedaiCookies || "")
+        .split("\n")
+        .map(line => line.trim())
+        .filter(Boolean).length;
+    const unlimitedaiChannelHTML = `
+        <div class="channel-row">
+            <div class="channel-row-header" onclick="toggleAccordion(this)">
+                <div class="channel-info-short">
+                    <div class="channel-icon">♾️</div>
+                    <div class="stack" style="gap:2px;">
+                        <div class="channel-title">UnlimitedAI 独立渠道 (网页会话)</div>
+                        <div class="channel-badge">纯文本 · 不支持工具调用</div>
+                    </div>
+                </div>
+                <div class="channel-status ${unlimitedaiEnabled ? 'active' : ''}" onclick="toggleUnlimitedai(event, this)"></div>
+            </div>
+            <div class="channel-body">
+                <div class="channel-detail-grid">
+                    <div><strong>API 地址:</strong> ${escapeHtml(state.config.unlimitedaiBaseUrl || "-")}</div>
+                    <div><strong>会话 Cookie:</strong> ${unlimitedaiCookieCount > 0 ? `已配置 ${unlimitedaiCookieCount} 个` : "未配置"}</div>
+                </div>
+                <div class="channel-actions flex-between" style="gap:10px;">
+                    <button class="ghost-button" style="flex:1" onclick="openChannelModelsModal('unlimitedai')" type="button">管理查看内置模型</button>
+                </div>
+            </div>
+        </div>
+    `;
+    elements.channelsList.insertAdjacentHTML('beforeend', unlimitedaiChannelHTML);
     
     // Custom Channels
     state.channels.forEach((ch, index) => {
@@ -602,6 +647,28 @@ window.toggleLsshirtai = async function(event, el) {
         renderChannelsList();
     } catch (e) {
         alert("保存 lsshirtai 状态配置失败:" + e.message);
+        renderChannelsList();
+    }
+}
+
+window.toggleUnlimitedai = async function(event, el) {
+    event.stopPropagation();
+    const isEnabled = state.config.unlimitedaiEnabled === true;
+    const newEnabled = !isEnabled;
+    if(newEnabled) el.classList.add('active');
+    else el.classList.remove('active');
+
+    try {
+        const response = await requestJson("/admin/api/config", {
+            body: JSON.stringify({ unlimitedaiEnabled: newEnabled }),
+            headers: { "Content-Type": "application/json" },
+            method: "PUT",
+        });
+        state.config = response.config || state.config;
+        fetchModels(true);
+        renderChannelsList();
+    } catch (e) {
+        alert("保存 UnlimitedAI 状态配置失败:" + e.message);
         renderChannelsList();
     }
 }
@@ -801,11 +868,13 @@ window.removeModelsFromBlacklist = async function() {
 
 function getChannelFilteredModels(sourceId, isGptAll) {
     const isLss = sourceId === 'lsshirtai';
-    const ch = (sourceId === 'ai8' || isGptAll || isLss) ? null : state.channels[sourceId];
+    const isUnlimited = sourceId === 'unlimitedai';
+    const ch = (sourceId === 'ai8' || isGptAll || isLss || isUnlimited) ? null : state.channels[sourceId];
     return state.models.filter(m => {
         if (sourceId === 'ai8') return m.channel === 'ai8' || (m.attr && m.attr.providerName === 'ai8') || (m.channel === undefined);
         if (isGptAll) return m._source === 'gptall' || m.channel === 'gpt-all' || (m.attr && m.attr.providerName === 'gpt-all');
         if (isLss) return m._source === 'lsshirtai' || m.channel === 'lsshirtai' || (m.attr && m.attr.providerName === 'lsshirtai');
+        if (isUnlimited) return m._source === 'unlimitedai' || m.channel === 'unlimitedai' || (m.attr && m.attr.providerName === 'unlimitedai');
         return ch && (m.channel === ch.name || (m.attr && m.attr.providerName === ch.name));
     });
 }
@@ -826,6 +895,10 @@ function getChannelSelection(sourceId, isGptAll, mode) {
         const raw = mode === 'blacklist' ? state.config.lsshirtaiBlacklistedModels : state.config.lsshirtaiAllowedModels;
         return parseList(raw);
     }
+    if (sourceId === 'unlimitedai') {
+        const raw = mode === 'blacklist' ? state.config.unlimitedaiBlacklistedModels : state.config.unlimitedaiAllowedModels;
+        return parseList(raw);
+    }
     const ch = state.channels[sourceId];
     if (mode === 'blacklist') {
         return Array.isArray(ch && ch.blacklistedModels) ? ch.blacklistedModels : [];
@@ -839,6 +912,7 @@ const CUSTOM_MODEL_SOURCE_META = {
     gptall: { source: "gptall", suffix: "【gpt-all】", provider: "gpt-all" },
     freegpt: { source: "freegpt", suffix: "【freegpt】", provider: "freegpt" },
     lsshirtai: { source: "lsshirtai", suffix: "【lsshirtai】", provider: "lsshirtai" },
+    unlimitedai: { source: "unlimitedai", suffix: "【unlimitedai】", provider: "unlimitedai" },
 };
 
 function toNameList(raw) {
@@ -857,6 +931,7 @@ function getChannelCustomModels(sourceId) {
     if (sourceId === 'gptall') return toNameList(state.config.gptallCustomModels);
     if (sourceId === 'freegpt') return toNameList(state.config.freegptCustomModels);
     if (sourceId === 'lsshirtai') return toNameList(state.config.lsshirtaiCustomModels);
+    if (sourceId === 'unlimitedai') return toNameList(state.config.unlimitedaiCustomModels);
     const ch = state.channels[sourceId];
     return Array.isArray(ch && ch.customModels) ? ch.customModels : [];
 }
@@ -868,6 +943,7 @@ async function saveChannelCustomModels(sourceId, list) {
             gptall: 'gptallCustomModels',
             freegpt: 'freegptCustomModels',
             lsshirtai: 'lsshirtaiCustomModels',
+            unlimitedai: 'unlimitedaiCustomModels',
         }[sourceId];
         const response = await requestJson("/admin/api/config", {
             method: "PUT",
@@ -1011,7 +1087,8 @@ function renderChannelModelChecklist() {
     const sourceId = document.getElementById('modelsModal').dataset.activeSourceId;
     const isGptAll = sourceId === 'gptall';
     const isLss = sourceId === 'lsshirtai';
-    const ch = (sourceId === 'ai8' || isGptAll || isLss) ? null : state.channels[sourceId];
+    const isUnlimited = sourceId === 'unlimitedai';
+    const ch = (sourceId === 'ai8' || isGptAll || isLss || isUnlimited) ? null : state.channels[sourceId];
     const mode = document.getElementById('channelModelsMode').value;
     const meta = document.getElementById('channelModelsMeta');
     if (mode === 'blacklist') {
@@ -1080,10 +1157,13 @@ function renderChannelModelChecklist() {
 window.openChannelModelsModal = function(sourceId) {
     const isGptAll = sourceId === 'gptall';
     const isLss = sourceId === 'lsshirtai';
-    const ch = (sourceId === 'ai8' || isGptAll || isLss) ? null : state.channels[sourceId];
+    const isUnlimited = sourceId === 'unlimitedai';
+    const ch = (sourceId === 'ai8' || isGptAll || isLss || isUnlimited) ? null : state.channels[sourceId];
     const filteredModels = getChannelFilteredModels(sourceId, isGptAll);
-    
-    let sourceName = sourceId === 'ai8' ? '原生 AI8' : (isGptAll ? '原生 gpt-all' : (isLss ? '原生 lsshirtai' : (ch ? ch.name : "未知渠道")));
+
+    let sourceName = sourceId === 'ai8'
+        ? '原生 AI8'
+        : (isGptAll ? '原生 gpt-all' : (isLss ? '原生 lsshirtai' : (isUnlimited ? '原生 UnlimitedAI' : (ch ? ch.name : "未知渠道"))));
     document.getElementById('modelsModalTitle').textContent = `[${escapeHtml(sourceName)}] 专属模型池`;
     
     // Store sourceId globally to use it in Save button
@@ -1135,6 +1215,7 @@ document.getElementById('btnSaveChannelModels').addEventListener('click', async 
     const selectedModels = Array.from(checkboxes).map(cb => cb.value);
     const isGptAll = sourceId === 'gptall';
     const isLss = sourceId === 'lsshirtai';
+    const isUnlimited = sourceId === 'unlimitedai';
     
     try {
         const btn = document.getElementById('btnSaveChannelModels');
@@ -1167,6 +1248,15 @@ document.getElementById('btnSaveChannelModels').addEventListener('click', async 
                 body: JSON.stringify(mode === 'blacklist'
                     ? { lsshirtaiBlacklistedModels: selectedModels.join(",") }
                     : { lsshirtaiAllowedModels: selectedModels.join(",") })
+            });
+            state.config = response.config || state.config;
+        } else if (isUnlimited) {
+            const response = await requestJson("/admin/api/config", {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(mode === 'blacklist'
+                    ? { unlimitedaiBlacklistedModels: selectedModels.join(",") }
+                    : { unlimitedaiAllowedModels: selectedModels.join(",") })
             });
             state.config = response.config || state.config;
         } else {
@@ -1345,6 +1435,13 @@ function renderConfig(config) {
     if (elements.lsshirtaiBlacklistedModels) elements.lsshirtaiBlacklistedModels.value = config.lsshirtaiBlacklistedModels || "";
     if (elements.lsshirtaiRequestTimeoutMs) elements.lsshirtaiRequestTimeoutMs.value = config.lsshirtaiRequestTimeoutMs || "";
     if (elements.lsshirtaiDeleteSessionAfterResponse) elements.lsshirtaiDeleteSessionAfterResponse.value = config.lsshirtaiDeleteSessionAfterResponse === false ? "false" : "true";
+    if (elements.unlimitedaiEnabled) elements.unlimitedaiEnabled.value = config.unlimitedaiEnabled === true ? "true" : "false";
+    if (elements.unlimitedaiBaseUrl) elements.unlimitedaiBaseUrl.value = config.unlimitedaiBaseUrl || "";
+    if (elements.unlimitedaiCookies) elements.unlimitedaiCookies.value = config.unlimitedaiCookies || "";
+    if (elements.unlimitedaiDefaultModel) elements.unlimitedaiDefaultModel.value = config.unlimitedaiDefaultModel || "";
+    if (elements.unlimitedaiAllowedModels) elements.unlimitedaiAllowedModels.value = config.unlimitedaiAllowedModels || "";
+    if (elements.unlimitedaiBlacklistedModels) elements.unlimitedaiBlacklistedModels.value = config.unlimitedaiBlacklistedModels || "";
+    if (elements.unlimitedaiRequestTimeoutMs) elements.unlimitedaiRequestTimeoutMs.value = config.unlimitedaiRequestTimeoutMs || "";
 }
 
 async function loadLogs() {

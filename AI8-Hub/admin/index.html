@@ -237,6 +237,38 @@
                             <span>lsshirtai 模型黑名单 (逗号分隔)</span>
                             <input id="lsshirtaiBlacklistedModels" autocomplete="off" placeholder="如 openai::gpt-image-1">
                         </label>
+                        <div class="field field-span-2 config-section-divider">UnlimitedAI 独立渠道 (网页会话)</div>
+                        <label class="field">
+                            <span>UnlimitedAI 启用</span>
+                            <select id="unlimitedaiEnabled">
+                                <option value="false">停用</option>
+                                <option value="true">启用</option>
+                            </select>
+                        </label>
+                        <label class="field">
+                            <span>UnlimitedAI 请求超时毫秒</span>
+                            <input id="unlimitedaiRequestTimeoutMs" type="number" placeholder="300000">
+                        </label>
+                        <label class="field field-span-2">
+                            <span>UnlimitedAI 浏览器 Cookie (每行一个账号，可填多个；需包含 __Secure-authjs.session-token=...)</span>
+                            <textarea id="unlimitedaiCookies" rows="3" autocomplete="off" placeholder="__Secure-authjs.session-token=eyJ...&#10;__Secure-authjs.session-token=eyJ...(第二个账号)" style="font-family: monospace; resize: vertical;"></textarea>
+                        </label>
+                        <label class="field field-span-2">
+                            <span>UnlimitedAI 基础地址</span>
+                            <input id="unlimitedaiBaseUrl" autocomplete="off" placeholder="默认: https://app.unlimitedai.chat">
+                        </label>
+                        <label class="field field-span-2">
+                            <span>UnlimitedAI 默认模型</span>
+                            <input id="unlimitedaiDefaultModel" autocomplete="off" placeholder="chat-model / chat-model-reasoning">
+                        </label>
+                        <label class="field field-span-2">
+                            <span>UnlimitedAI 模型白名单 (逗号分隔, 留空=全部)</span>
+                            <input id="unlimitedaiAllowedModels" autocomplete="off" placeholder="如 chat-model">
+                        </label>
+                        <label class="field field-span-2">
+                            <span>UnlimitedAI 模型黑名单 (逗号分隔)</span>
+                            <input id="unlimitedaiBlacklistedModels" autocomplete="off" placeholder="如 chat-model-reasoning">
+                        </label>
                     </form>
                 </div>
             </section>
@@ -397,6 +429,6 @@
         </div>
     </div>
     
-    <script src="./app.js?v=10"></script>
+    <script src="./app.js?v=11"></script>
 </body>
 </html>

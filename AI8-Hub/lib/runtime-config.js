@@ -53,6 +53,14 @@ const EDITABLE_FIELDS = [
     "lsshirtaiBlacklistedModels",
     "lsshirtaiRequestTimeoutMs",
     "lsshirtaiDeleteSessionAfterResponse",
+    "unlimitedaiEnabled",
+    "unlimitedaiBaseUrl",
+    "unlimitedaiCookies",
+    "unlimitedaiDefaultModel",
+    "unlimitedaiAllowedModels",
+    "unlimitedaiBlacklistedModels",
+    "unlimitedaiCustomModels",
+    "unlimitedaiRequestTimeoutMs",
     "ai8CustomModels",
     "gptallCustomModels",
     "freegptCustomModels",
@@ -161,6 +169,14 @@ class RuntimeConfigStore {
             lsshirtaiBlacklistedModels: this.runtimeConfig.lsshirtaiBlacklistedModels.join(","),
             lsshirtaiRequestTimeoutMs: this.runtimeConfig.lsshirtaiRequestTimeoutMs,
             lsshirtaiDeleteSessionAfterResponse: this.runtimeConfig.lsshirtaiDeleteSessionAfterResponse,
+            unlimitedaiEnabled: this.runtimeConfig.unlimitedaiEnabled,
+            unlimitedaiBaseUrl: this.runtimeConfig.unlimitedaiBaseUrl,
+            unlimitedaiCookies: this.runtimeConfig.unlimitedaiCookies.join("\n"),
+            unlimitedaiDefaultModel: this.runtimeConfig.unlimitedaiDefaultModel,
+            unlimitedaiAllowedModels: this.runtimeConfig.unlimitedaiAllowedModels.join(","),
+            unlimitedaiBlacklistedModels: this.runtimeConfig.unlimitedaiBlacklistedModels.join(","),
+            unlimitedaiCustomModels: this.runtimeConfig.unlimitedaiCustomModels.join(","),
+            unlimitedaiRequestTimeoutMs: this.runtimeConfig.unlimitedaiRequestTimeoutMs,
             ai8CustomModels: this.runtimeConfig.ai8CustomModels.join(","),
             gptallCustomModels: this.runtimeConfig.gptallCustomModels.join(","),
             freegptCustomModels: this.runtimeConfig.freegptCustomModels.join(","),
@@ -233,6 +249,14 @@ class RuntimeConfigStore {
             lsshirtaiBlacklistedModels: process.env.LSSHIRTAI_BLACKLISTED_MODELS,
             lsshirtaiRequestTimeoutMs: process.env.LSSHIRTAI_REQUEST_TIMEOUT_MS,
             lsshirtaiDeleteSessionAfterResponse: process.env.LSSHIRTAI_DELETE_SESSION_AFTER_RESPONSE,
+            unlimitedaiEnabled: process.env.UNLIMITAI_ENABLED,
+            unlimitedaiBaseUrl: process.env.UNLIMITAI_BASE_URL,
+            unlimitedaiCookies: process.env.UNLIMITAI_COOKIES,
+            unlimitedaiDefaultModel: process.env.UNLIMITAI_DEFAULT_MODEL,
+            unlimitedaiAllowedModels: process.env.UNLIMITAI_ALLOWED_MODELS,
+            unlimitedaiBlacklistedModels: process.env.UNLIMITAI_BLACKLISTED_MODELS,
+            unlimitedaiRequestTimeoutMs: process.env.UNLIMITAI_REQUEST_TIMEOUT_MS,
+            unlimitedaiCustomModels: process.env.UNLIMITAI_CUSTOM_MODELS,
             ai8CustomModels: process.env.AI8_CUSTOM_MODELS,
             gptallCustomModels: process.env.GPTALL_CUSTOM_MODELS,
             freegptCustomModels: process.env.FREEGPT_CUSTOM_MODELS,
@@ -439,6 +463,29 @@ function normalizeConfig(source = {}) {
         gptallCustomModels: parseCsv(source.gptallCustomModels ?? source.GPTALL_CUSTOM_MODELS ?? ""),
         freegptCustomModels: parseCsv(source.freegptCustomModels ?? source.FREEGPT_CUSTOM_MODELS ?? ""),
         lsshirtaiCustomModels: parseCsv(source.lsshirtaiCustomModels ?? source.LSSHIRTAI_CUSTOM_MODELS ?? ""),
+        unlimitedaiEnabled: parseBoolean(source.unlimitedaiEnabled ?? source.UNLIMITAI_ENABLED, false),
+        unlimitedaiBaseUrl: normalizeString(
+            source.unlimitedaiBaseUrl || source.UNLIMITAI_BASE_URL || "https://app.unlimitedai.chat"
+        ),
+        unlimitedaiCookies: parseCookieList(
+            source.unlimitedaiCookies ?? source.unlimitedaiCookie ?? source.UNLIMITAI_COOKIES
+        ),
+        unlimitedaiDefaultModel: normalizeString(
+            source.unlimitedaiDefaultModel || source.UNLIMITAI_DEFAULT_MODEL || "chat-model"
+        ),
+        unlimitedaiAllowedModels: parseCsv(
+            source.unlimitedaiAllowedModels ?? source.UNLIMITAI_ALLOWED_MODELS ?? ""
+        ),
+        unlimitedaiBlacklistedModels: parseCsv(
+            source.unlimitedaiBlacklistedModels ?? source.UNLIMITAI_BLACKLISTED_MODELS ?? ""
+        ),
+        unlimitedaiCustomModels: parseCsv(
+            source.unlimitedaiCustomModels ?? source.UNLIMITAI_CUSTOM_MODELS ?? ""
+        ),
+        unlimitedaiRequestTimeoutMs: parseNumber(
+            source.unlimitedaiRequestTimeoutMs ?? source.UNLIMITAI_REQUEST_TIMEOUT_MS,
+            300000
+        ),
     };
 }
 
@@ -475,6 +522,23 @@ function parseCsv(value) {
         .split(",")
         .map(item => item.trim())
         .filter(Boolean);
+}
+
+// Session cookie headers may contain commas, semicolons and equals signs, so
+// they are stored one per line (arrays are kept as-is).
+function parseCookieList(value) {
+    if (Array.isArray(value)) {
+        return [...new Set(value.map(item => normalizeString(item)).filter(Boolean))];
+    }
+
+    return [
+        ...new Set(
+            String(value || "")
+                .split(/\r?\n/)
+                .map(item => item.trim())
+                .filter(Boolean)
+        ),
+    ];
 }
 
 function parseNumber(value, fallback) {
