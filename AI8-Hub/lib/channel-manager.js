@@ -508,26 +508,7 @@ async function aggregateUpstreamModels(client, config, logger, forAdmin = false,
 
     const customChannelTasks = (config.customChannels || [])
         .filter(channel => channel.enabled)
-        .map(channel => {
-            let safeBase = channel.baseUrl.trim().replace(/\/+$/, "");
-            if (safeBase.endsWith("/chat/completions")) {
-                safeBase = safeBase.replace("/chat/completions", "");
-            }
-            const endpoint = safeBase.endsWith("/v1") ? `${safeBase}/models` : `${safeBase}/v1/models`;
-            return fetch(endpoint, {
-                headers: { "Authorization": `Bearer ${channel.apiKey}` },
-                signal: AbortSignal.timeout(5000)
-            })
-                .then(res => (res.ok ? res.json() : null))
-                .then(data => ({
-                    channel,
-                    models: (data && Array.isArray(data.data)) ? data.data : [],
-                }))
-                .catch(e => {
-                    if (logger) logger.warn(`Failed to fetch models for channel ${channel.name}`, { error: String(e) });
-                    return { channel, models: [] };
-                });
-        });
+        .map(channel => fetchCustomChannelModels(channel, logger));
 
     const ai8Requested = config.ai8Enabled !== false;
     const gptallRequested = config.gptallEnabled !== false && config.gptallAuthToken;
@@ -930,6 +911,94 @@ function sanitizeToolSchemas(tools) {
         .filter(Boolean);
 }
 
+// ----- Multi-key rotation for custom channels -----
+// Consecutive calls rotate through the channel's keys so a single key is not
+// always first in line (rate-limit spreading). The cursor advances on EVERY
+// key use, which yields the requested sequence: A succeeds -> next call
+// starts at B; B fails -> the same call retries with C, and so on until a
+// key answers or every key failed once. Cursors are in-memory only.
+const channelKeyCursors = new Map();
+
+function getChannelKeys(channel) {
+    const list = Array.isArray(channel?.apiKeys)
+        ? channel.apiKeys.map(key => String(key || "").trim()).filter(Boolean)
+        : [];
+    if (list.length > 0) {
+        return list;
+    }
+
+    // Backward compatibility: channels configured before multi-key support
+    // only carry the single apiKey field.
+    const single = String(channel?.apiKey || "").trim();
+    return single ? [single] : [];
+}
+
+function isChannelKeyRotationEnabled(channel) {
+    const keys = getChannelKeys(channel);
+    return channel?.keyRotationEnabled === true && keys.length > 1;
+}
+
+/**
+ * Picks the key a custom channel should use right now and advances the
+ * per-channel cursor by one. Never rotates for channels with the feature
+ * turned off or with a single key; those always use the first key.
+ */
+function pickChannelKey(channel) {
+    const keys = getChannelKeys(channel);
+    if (keys.length === 0) {
+        return null;
+    }
+
+    if (!isChannelKeyRotationEnabled(channel)) {
+        return { key: keys[0], index: 0, count: keys.length, rotation: false };
+    }
+
+    const cursorId = channel.name || "unknown";
+    const cursor = channelKeyCursors.get(cursorId) || 0;
+    channelKeyCursors.set(cursorId, (cursor + 1) % keys.length);
+    return { key: keys[cursor], index: cursor, count: keys.length, rotation: true };
+}
+
+async function fetchCustomChannelModels(channel, logger) {
+    let safeBase = channel.baseUrl.trim().replace(/\/+$/, "");
+    if (safeBase.endsWith("/chat/completions")) {
+        safeBase = safeBase.replace("/chat/completions", "");
+    }
+    const endpoint = safeBase.endsWith("/v1") ? `${safeBase}/models` : `${safeBase}/v1/models`;
+
+    const keys = getChannelKeys(channel);
+    const rotateKeys = isChannelKeyRotationEnabled(channel);
+    const attempts = rotateKeys ? keys.length : 1;
+
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+        const picked = pickChannelKey(channel);
+        try {
+            const res = await fetch(endpoint, {
+                headers: { "Authorization": `Bearer ${picked.key}` },
+                signal: AbortSignal.timeout(5000)
+            });
+            if (res.ok) {
+                const data = await res.json().catch(() => null);
+                return {
+                    channel,
+                    models: (data && Array.isArray(data.data)) ? data.data : [],
+                };
+            }
+            if (logger) {
+                logger.warn(`Model list request rejected for channel ${channel.name}`, {
+                    key: picked.rotation ? `#${picked.index + 1}/${picked.count}` : "#1",
+                    attempt: `${attempt}/${attempts}`,
+                    status: res.status,
+                });
+            }
+        } catch (e) {
+            if (logger) logger.warn(`Failed to fetch models for channel ${channel.name}`, { error: String(e) });
+        }
+    }
+
+    return { channel, models: [] };
+}
+
 async function proxyToCustomChannel(req, res, targetChannel, actualModel, body, buildErrorPayload, isNativeClaude = false, logger = null) {
     let safeBase = targetChannel.baseUrl.trim().replace(/\/+$/, "");
     
@@ -970,88 +1039,141 @@ async function proxyToCustomChannel(req, res, targetChannel, actualModel, body, 
     const abortController = new AbortController();
     req.on("close", () => abortController.abort());
 
-    try {
-        const reqHeaders = {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${targetChannel.apiKey}`
-        };
-        if (isNativeClaude) {
-            reqHeaders["x-api-key"] = targetChannel.apiKey;
-            reqHeaders["anthropic-version"] = req.headers["anthropic-version"] || "2023-06-01";
-            if (req.headers["anthropic-beta"]) {
-                reqHeaders["anthropic-beta"] = req.headers["anthropic-beta"];
-            }
-        }
-    
-        const upstreamRes = await fetch(endpoint, {
-            method: "POST",
-            headers: reqHeaders,
-            body: JSON.stringify(proxyBody),
-            signal: abortController.signal
-        });
+    const channelKeys = getChannelKeys(targetChannel);
+    const rotateKeys = isChannelKeyRotationEnabled(targetChannel);
+    const maxAttempts = rotateKeys ? channelKeys.length : 1;
+    const channelLabel = targetChannel.name || targetChannel.id || "unknown";
 
-        if (!upstreamRes.ok) {
+    try {
+        let lastFailure = null;
+
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            if (abortController.signal.aborted) {
+                return res.end();
+            }
+
+            const picked = pickChannelKey(targetChannel);
+            const keyLabel = picked.rotation ? `#${picked.index + 1}/${picked.count}` : "#1";
+
+            const reqHeaders = {
+                "Content-Type": "application/json",
+                "Authorization": `Bearer ${picked.key}`
+            };
+            if (isNativeClaude) {
+                reqHeaders["x-api-key"] = picked.key;
+                reqHeaders["anthropic-version"] = req.headers["anthropic-version"] || "2023-06-01";
+                if (req.headers["anthropic-beta"]) {
+                    reqHeaders["anthropic-beta"] = req.headers["anthropic-beta"];
+                }
+            }
+
+            let upstreamRes;
+            try {
+                upstreamRes = await fetch(endpoint, {
+                    method: "POST",
+                    headers: reqHeaders,
+                    body: JSON.stringify(proxyBody),
+                    signal: abortController.signal
+                });
+            } catch (fetchError) {
+                if (abortController.signal.aborted) {
+                    throw fetchError;
+                }
+                lastFailure = { status: 502, body: fetchError.message, network: true };
+                if (logger) {
+                    logger.warn("Custom channel key attempt failed", {
+                        channel: channelLabel,
+                        model: actualModel,
+                        key: keyLabel,
+                        attempt: `${attempt}/${maxAttempts}`,
+                        error: fetchError.message,
+                    });
+                }
+                continue;
+            }
+
+            if (upstreamRes.ok) {
+                if (body.stream) {
+                    res.status(upstreamRes.status);
+                    const ct = upstreamRes.headers.get("content-type");
+                    if (ct) res.setHeader("content-type", ct);
+                    res.setHeader("Cache-Control", "no-cache, no-transform");
+                    res.setHeader("Connection", "keep-alive");
+                    if (typeof res.flushHeaders === "function") {
+                        res.flushHeaders();
+                    }
+
+                    const reader = upstreamRes.body.getReader();
+                    try {
+                        while (true) {
+                            const { done, value } = await reader.read();
+                            if (done) break;
+                            if (value) {
+                                res.write(Buffer.from(value));
+                            }
+                        }
+                    } catch (streamErr) {
+                        if (logger) {
+                            logger.warn("Custom channel stream interrupted", {
+                                channel: channelLabel,
+                                model: actualModel,
+                                error: streamErr.message,
+                            });
+                        }
+                        throw streamErr;
+                    } finally {
+                        reader.releaseLock();
+                    }
+                    res.end();
+                } else {
+                    const rawText = await upstreamRes.text();
+                    res.status(upstreamRes.status);
+                    const ct = upstreamRes.headers.get("content-type");
+                    if (ct) res.setHeader("content-type", ct);
+                    try {
+                        const data = JSON.parse(rawText);
+                        res.json(data);
+                    } catch (jsonErr) {
+                        res.send(rawText);
+                    }
+                }
+                return;
+            }
+
             const errText = await upstreamRes.text();
+            lastFailure = { status: upstreamRes.status, body: errText };
             if (logger) {
-                logger.warn("Custom channel upstream error", {
-                    channel: targetChannel.name || targetChannel.id || "unknown",
+                logger.warn("Custom channel key rejected, rotating to next key", {
+                    channel: channelLabel,
                     model: actualModel,
+                    key: keyLabel,
+                    attempt: `${attempt}/${maxAttempts}`,
                     status: upstreamRes.status,
                     body: String(errText).slice(0, 400),
                 });
             }
-            res.status(upstreamRes.status).send(errText);
-            return;
         }
 
-        if (body.stream) {
-            res.status(upstreamRes.status);
-            const ct = upstreamRes.headers.get("content-type");
-            if (ct) res.setHeader("content-type", ct);
-            res.setHeader("Cache-Control", "no-cache, no-transform");
-            res.setHeader("Connection", "keep-alive");
-            if (typeof res.flushHeaders === "function") {
-                res.flushHeaders();
-            }
-            
-            const reader = upstreamRes.body.getReader();
-            try {
-                while (true) {
-                    const { done, value } = await reader.read();
-                    if (done) break;
-                    if (value) {
-                        res.write(Buffer.from(value));
-                    }
-                }
-            } catch (streamErr) {
-                if (logger) {
-                    logger.warn("Custom channel stream interrupted", {
-                        channel: targetChannel.name || targetChannel.id || "unknown",
-                        model: actualModel,
-                        error: streamErr.message,
-                    });
-                }
-                throw streamErr;
-            } finally {
-                reader.releaseLock();
-            }
-            res.end();
-        } else {
-            const rawText = await upstreamRes.text();
-            res.status(upstreamRes.status);
-            const ct = upstreamRes.headers.get("content-type");
-            if (ct) res.setHeader("content-type", ct);
-            try {
-                const data = JSON.parse(rawText);
-                res.json(data);
-            } catch (jsonErr) {
-                res.send(rawText);
-            }
+        // Every key in the rotation failed, or the client hung up mid-loop.
+        if (logger && lastFailure && !abortController.signal.aborted) {
+            logger.warn("Custom channel exhausted all keys", {
+                channel: channelLabel,
+                model: actualModel,
+                attempts: maxAttempts,
+                lastStatus: lastFailure.status,
+            });
+        }
+        if (lastFailure && !lastFailure.network && !res.headersSent) {
+            res.status(lastFailure.status).send(lastFailure.body);
+        } else if (lastFailure) {
+            // All attempts died on network errors: surface via the generic
+            // 502 path below.
+            throw new Error(lastFailure.body || "all keys failed");
         }
     } catch (e) {
         if (logger && !abortController.signal.aborted) {
             logger.error("Custom channel proxy failed", {
-                channel: targetChannel.name || targetChannel.id || "unknown",
+                channel: channelLabel,
                 model: actualModel,
                 error: e.message,
             });
@@ -1066,4 +1188,4 @@ async function proxyToCustomChannel(req, res, targetChannel, actualModel, body, 
     }
 }
 
-module.exports = { buildGptAllClient, buildFreeGptClient, buildLssClient, clearResolutionCache, fetchAggregatedModels, invalidateModelPool, isChannelCustomModel, isLssChatModel, toLssAggregatedModel, withCustomModels, proxyToCustomChannel, resolveTargetChannel, isBlacklisted, filterCachedModels, sanitizeToolSchemas, LSS_CHANNEL_NAME, LSS_MODEL_SUFFIX };
+module.exports = { buildGptAllClient, buildFreeGptClient, buildLssClient, clearResolutionCache, fetchAggregatedModels, invalidateModelPool, isChannelCustomModel, isLssChatModel, toLssAggregatedModel, withCustomModels, proxyToCustomChannel, resolveTargetChannel, isBlacklisted, filterCachedModels, sanitizeToolSchemas, getChannelKeys, pickChannelKey, isChannelKeyRotationEnabled, LSS_CHANNEL_NAME, LSS_MODEL_SUFFIX };

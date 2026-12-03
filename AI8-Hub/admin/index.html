@@ -319,11 +319,15 @@
                         <input id="channelBaseUrl" required placeholder="如：https://api.deepseek.com">
                     </label>
                     <label class="field relative">
-                        <span>API 密钥 (API Key)</span>
+                        <span>API 密钥 (每行一个，可填 1 个或多个)</span>
                         <div style="display: flex; gap: 8px;">
-                            <input id="channelApiKey" type="password" required placeholder="sk-.../为空则不鉴权" style="flex:1;">
+                            <textarea id="channelApiKeys" rows="3" placeholder="sk-第一把密钥&#10;sk-第二把密钥&#10;sk-第三把密钥" style="flex:1; font-family: monospace; resize: vertical; filter: blur(4px);"></textarea>
                             <button type="button" class="ghost-button icon-button" id="toggleApiKeyVisibility">👁️</button>
                         </div>
+                    </label>
+                    <label class="field" style="flex-direction: row; align-items: flex-start; gap: 8px;">
+                        <input type="checkbox" id="channelKeyRotation" style="width: 16px; height: 16px; margin-top: 3px;">
+                        <span>启用多密钥轮询：请求依次轮换密钥，失败自动切换下一个，全部失败才返回错误；成功后从下一个密钥继续（规避单密钥限流，至少需要 2 个密钥）</span>
                     </label>
                     <div class="button-row" style="margin-top: 1rem; display: flex; justify-content: flex-end; gap: 10px;">
                         <button type="button" class="ghost-button" id="btnCancelChannel">取消</button>
@@ -393,6 +397,6 @@
         </div>
     </div>
     
-    <script src="./app.js?v=9"></script>
+    <script src="./app.js?v=10"></script>
 </body>
 </html>

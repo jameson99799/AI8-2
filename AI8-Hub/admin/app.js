@@ -181,14 +181,10 @@ function wireEvents() {
     elements.btnCancelChannel.addEventListener("click", () => elements.channelModal.classList.remove('active'));
     
     elements.toggleApiKeyVisibility.addEventListener("click", () => {
-        const input = document.getElementById("channelApiKey");
-        if (input.type === "password") {
-            input.type = "text";
-            elements.toggleApiKeyVisibility.textContent = "🙈";
-        } else {
-            input.type = "password";
-            elements.toggleApiKeyVisibility.textContent = "👁️";
-        }
+        const input = document.getElementById("channelApiKeys");
+        const masked = input.style.filter.includes("blur");
+        input.style.filter = masked ? "none" : "blur(4px)";
+        elements.toggleApiKeyVisibility.textContent = masked ? "🙈" : "👁️";
     });
     
     elements.channelForm.addEventListener("submit", async (e) => {
@@ -450,7 +446,7 @@ function renderChannelsList() {
             <div class="channel-body">
                 <div class="channel-detail-grid">
                     <div><strong>API 地址:</strong> ${escapeHtml(ch.baseUrl)}</div>
-                    <div><strong>密钥:</strong> <span style="cursor:pointer; filter: blur(4px);" onclick="this.style.filter='none'">${escapeHtml(ch.apiKey)}</span></div>
+                    <div><strong>密钥:</strong> <span style="cursor:pointer; filter: blur(4px);" onclick="this.style.filter='none'">${escapeHtml(channelKeySummary(ch))}</span></div>
                 </div>
                 <div class="channel-actions" style="display:flex; gap: 10px;">
                     <button class="ghost-button" style="flex:2" onclick="openChannelModelsModal(${index})" type="button">查看该渠道模型池</button>
@@ -463,6 +459,13 @@ function renderChannelsList() {
     });
 }
 
+function channelKeySummary(ch) {
+    if (Array.isArray(ch.apiKeys) && ch.apiKeys.length > 1) {
+        return `${ch.apiKeys.length} 个密钥${ch.keyRotationEnabled ? " · 轮询中" : " · 未启用轮询"}`;
+    }
+    return ch.apiKey || "";
+}
+
 window.toggleAccordion = function(el) {
     const row = el.closest(".channel-row");
     row.classList.toggle("expanded");
@@ -470,16 +473,21 @@ window.toggleAccordion = function(el) {
 
 function openChannelModal(index = -1) {
     elements.channelModal.classList.add('active');
+    const keysInput = document.getElementById('channelApiKeys');
     if (index >= 0) {
         const ch = state.channels[index];
         document.getElementById('channelId').value = index;
         document.getElementById('channelName').value = ch.name;
         document.getElementById('channelBaseUrl').value = ch.baseUrl;
-        document.getElementById('channelApiKey').value = ch.apiKey;
+        keysInput.value = (Array.isArray(ch.apiKeys) && ch.apiKeys.length > 0 ? ch.apiKeys.join("\n") : ch.apiKey) || "";
+        document.getElementById('channelKeyRotation').checked = ch.keyRotationEnabled === true;
         document.getElementById('channelProtocol').value = ch.protocol || "both";
         document.getElementById('modalTitle').textContent = "编辑渠道参数";
     } else {
         document.getElementById('channelForm').reset();
+        keysInput.value = "";
+        keysInput.style.filter = "blur(4px)";
+        elements.toggleApiKeyVisibility.textContent = "👁️";
         document.getElementById('channelId').value = "";
         document.getElementById('channelProtocol').value = "both";
         document.getElementById('modalTitle').textContent = "新增外部渠道资源";
@@ -491,21 +499,31 @@ async function saveChannel() {
     const id = document.getElementById('channelId').value;
     const name = document.getElementById('channelName').value.trim();
     const baseUrl = document.getElementById('channelBaseUrl').value.trim();
-    const apiKey = document.getElementById('channelApiKey').value.trim();
     const protocol = document.getElementById('channelProtocol').value;
-    
+    const apiKeys = document.getElementById('channelApiKeys').value.split(/\r?\n/).map(k => k.trim()).filter(Boolean);
+    const keyRotationEnabled = document.getElementById('channelKeyRotation').checked && apiKeys.length > 1;
+
     if(!name || !baseUrl) return;
-    
-    const newChannel = { name, baseUrl, apiKey, protocol, enabled: true };
-    
+
+    const keyFields = {
+        apiKey: apiKeys[0] || "",
+        apiKeys,
+        keyRotationEnabled,
+    };
+
     let updated = [...state.channels];
+    let newChannel;
     if (id !== "" && id >= 0) {
+        // Spread the existing channel so values managed elsewhere (manual
+        // models, blacklists, stripReasoning, enabled) survive the edit.
+        newChannel = { ...updated[id], name, baseUrl, protocol, ...keyFields };
         newChannel.enabled = updated[id].enabled;
         updated[id] = newChannel;
     } else {
+        newChannel = { name, baseUrl, protocol, ...keyFields, enabled: true, customModels: [], blacklistedModels: [] };
         updated.push(newChannel);
     }
-    
+
     await updateChannelsAPI(updated);
     elements.channelModal.classList.remove('active');
 }
