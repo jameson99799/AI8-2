@@ -4,6 +4,16 @@ const crypto = require("crypto");
 
 const CHANNEL_NAME = "unlimitedai";
 const MODEL_SUFFIX = `【${CHANNEL_NAME}】`;
+const SESSION_COOKIE_NAME = "__Secure-authjs.session-token";
+
+// When the whole browser cookie header is pasted, keep only the entries that
+// can matter for the API: the Auth.js session/CSRF cookies and a Cloudflare
+// clearance cookie if one exists. Analytics cookies are dropped.
+const AUTH_COOKIE_ALLOWLIST = new Set([
+    SESSION_COOKIE_NAME.toLowerCase(),
+    "__host-authjs.csrf-token",
+    "cf_clearance",
+]);
 
 // The site has no model catalog endpoint; these are the ids its own UI sends.
 const UNLIMITAI_MODELS = [
@@ -11,16 +21,60 @@ const UNLIMITAI_MODELS = [
     { value: "chat-model-reasoning", label: "chat-model-reasoning", reasoning: true },
 ];
 
+function cookieName(pair) {
+    const index = pair.indexOf("=");
+    return (index === -1 ? pair : pair.slice(0, index)).trim().toLowerCase();
+}
+
+/**
+ * Accepts either a single cookie pair or a full header pasted from the
+ * browser ("_ga=...; __Secure-authjs.session-token=...; ...") and returns the
+ * minimal header needed by the API. Unknown/analytics-only strings are kept
+ * untouched so arbitrary cookie formats still work.
+ */
+function normalizeCookieEntry(entry) {
+    let value = String(entry ?? "").trim();
+    if (!value) {
+        return "";
+    }
+
+    // Users often copy the header line including its name.
+    value = value.replace(/^cookie\s*:\s*/i, "").trim();
+
+    const pairs = value
+        .split(";")
+        .map(pair => pair.trim())
+        .filter(Boolean);
+    if (pairs.length === 0) {
+        return "";
+    }
+
+    const kept = pairs.filter(pair => AUTH_COOKIE_ALLOWLIST.has(cookieName(pair)));
+    return kept.length > 0 ? kept.join("; ") : value;
+}
+
+function cookieDedupeKey(entry) {
+    const match = new RegExp(`(?:^|;\\s*)${SESSION_COOKIE_NAME}=([^;]*)`).exec(entry);
+    return match ? `session:${match[1]}` : `raw:${entry}`;
+}
+
 function normalizeCookieList(input) {
     const raw = Array.isArray(input) ? input : String(input ?? "").split(/\r?\n/);
+    const seen = new Set();
     const list = [];
     for (const entry of raw) {
-        const value = String(entry ?? "").trim();
-        if (value) {
-            list.push(value);
+        const normalized = normalizeCookieEntry(entry);
+        if (!normalized) {
+            continue;
         }
+        const key = cookieDedupeKey(normalized);
+        if (seen.has(key)) {
+            continue;
+        }
+        seen.add(key);
+        list.push(normalized);
     }
-    return [...new Set(list)];
+    return list;
 }
 
 function extractText(content) {

@@ -65,6 +65,29 @@ test("cookie lists are trimmed, split on newlines and deduplicated", () => {
     assert.deepEqual(normalizeCookieList(["x=1", " x=1 ", ""]), ["x=1"]);
 });
 
+test("a full browser cookie header is reduced to the auth pairs", () => {
+    const header =
+        "_ga=GA1.1.123; _clck=abc; NEXT_LOCALE=zh; " +
+        "__Host-authjs.csrf-token=csrf%7Cextra; " +
+        "__Secure-authjs.session-token=eyJhbGciOi.payload.tag; " +
+        "_clsk=xyz; _ga_BB7FNJV4KQ=GS2.1.s123";
+    assert.deepEqual(normalizeCookieList(header), [
+        "__Host-authjs.csrf-token=csrf%7Cextra; __Secure-authjs.session-token=eyJhbGciOi.payload.tag",
+    ]);
+});
+
+test("a pasted 'Cookie:' header name is ignored and accounts are deduplicated", () => {
+    const full = "_ga=1; __Secure-authjs.session-token=token-a; _clck=2";
+    const tokenOnly = "__Secure-authjs.session-token=token-a";
+    assert.deepEqual(normalizeCookieList(`${full}\nCookie: ${tokenOnly}`), [
+        "__Secure-authjs.session-token=token-a",
+    ]);
+});
+
+test("a cookie string without any auth pair is kept as-is", () => {
+    assert.deepEqual(normalizeCookieList("custom=value; other=thing"), ["custom=value; other=thing"]);
+});
+
 test("NDJSON deltas split across chunks are reassembled", async (t) => {
     const client = new UnlimitedAIClient({ cookies: ["c=1"], baseUrl: "https://site.test" });
     withMockFetch(t, () =>

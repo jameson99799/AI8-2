@@ -65,8 +65,28 @@ test("an unreadable config falls back to the last good backup", () => {
     }
 });
 
-test("saving keeps a .bak of the previous good configuration and writes atomically", () => {
+test("a full browser cookie header is stored as only the auth pairs", () => {
     const dir = makeDir();
+    try {
+        const storePath = path.join(dir, "config.json");
+        const store = new RuntimeConfigStore({ storePath, defaults: { adminToken: "t" } });
+
+        store.updateConfig({
+            unlimitedaiCookies: "_ga=1; __Secure-authjs.session-token=token-a; _clck=2",
+        });
+
+        const saved = JSON.parse(fs.readFileSync(storePath, "utf8"));
+        assert.equal(saved.unlimitedaiCookies, "__Secure-authjs.session-token=token-a");
+        assert.equal(store.getEditableConfig().unlimitedaiCookies, "__Secure-authjs.session-token=token-a");
+
+        const reloaded = new RuntimeConfigStore({ storePath, defaults: { adminToken: "t" } });
+        assert.deepEqual(reloaded.getConfig().unlimitedaiCookies, ["__Secure-authjs.session-token=token-a"]);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("saving keeps a .bak of the previous good configuration and writes atomically", () => {    const dir = makeDir();
     try {
         const storePath = path.join(dir, "config.json");
         const store = new RuntimeConfigStore({ storePath, defaults: { adminToken: "t" } });

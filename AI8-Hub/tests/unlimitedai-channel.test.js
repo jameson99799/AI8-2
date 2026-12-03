@@ -32,7 +32,7 @@ const mockSite = http.createServer((req, res) => {
         const payload = JSON.parse(body || "{}");
         mockState.requests.push({ cookie, payload });
 
-        if (!cookie.includes("session=good")) {
+        if (!cookie.includes("__Secure-authjs.session-token=token-good")) {
             res.writeHead(401, { "content-type": "text/plain" });
             return res.end("unauthorized");
         }
@@ -82,7 +82,10 @@ test("UnlimitedAI native channel end to end", { concurrency: false }, async (t) 
         lsshirtaiEnabled: false,
         unlimitedaiEnabled: true,
         unlimitedaiBaseUrl: `http://127.0.0.1:${mockPort}`,
-        unlimitedaiCookies: "session=bad\nsession=good",
+        unlimitedaiCookies: [
+            "_ga=GA1.1.1; __Secure-authjs.session-token=token-bad; _clck=abc",
+            "_ga=GA1.1.1; __Secure-authjs.session-token=token-good; _clck=abc",
+        ].join("\n"),
         unlimitedaiDefaultModel: "chat-model",
     }));
 
@@ -128,8 +131,9 @@ test("UnlimitedAI native channel end to end", { concurrency: false }, async (t) 
         assert.equal(payload.model, "chat-model【unlimitedai】");
 
         assert.equal(mockState.requests.length, 2);
-        assert.match(mockState.requests[0].cookie, /session=bad/);
-        assert.match(mockState.requests[1].cookie, /session=good/);
+        // Full browser cookies are reduced to the auth pair before sending.
+        assert.equal(mockState.requests[0].cookie, "__Secure-authjs.session-token=token-bad");
+        assert.equal(mockState.requests[1].cookie, "__Secure-authjs.session-token=token-good");
 
         const sent = mockState.requests[1].payload;
         assert.equal(sent.selectedChatModel, "chat-model");
@@ -167,7 +171,7 @@ test("UnlimitedAI native channel end to end", { concurrency: false }, async (t) 
         await fetch(`http://127.0.0.1:${HUB_PORT}/admin/api/config?token=test-admin`, {
             method: "PUT",
             headers: { "content-type": "application/json", authorization: "Bearer test-admin" },
-            body: JSON.stringify({ unlimitedaiCookies: "session=expired" }),
+            body: JSON.stringify({ unlimitedaiCookies: "_ga=1; __Secure-authjs.session-token=token-expired; _clck=2" }),
         });
 
         const response = await post({

@@ -3,6 +3,7 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const { normalizeCookieList } = require("./unlimitedai-client");
 
 const EDITABLE_FIELDS = [
     "adminToken",
@@ -369,6 +370,13 @@ function sanitizeEditablePatch(patch = {}) {
             continue;
         }
 
+        if (key === "unlimitedaiCookies") {
+            // Store only the extracted auth pairs, so pasting a whole browser
+            // cookie header does not persist analytics cookies to disk.
+            sanitized[key] = normalizeCookieList(patch[key]).join("\n");
+            continue;
+        }
+
         sanitized[key] = patch[key];
     }
 
@@ -525,20 +533,10 @@ function parseCsv(value) {
 }
 
 // Session cookie headers may contain commas, semicolons and equals signs, so
-// they are stored one per line (arrays are kept as-is).
+// they are stored one per line. Full pasted headers are reduced to the
+// authentication pairs by the UnlimitedAI client's normalizer.
 function parseCookieList(value) {
-    if (Array.isArray(value)) {
-        return [...new Set(value.map(item => normalizeString(item)).filter(Boolean))];
-    }
-
-    return [
-        ...new Set(
-            String(value || "")
-                .split(/\r?\n/)
-                .map(item => item.trim())
-                .filter(Boolean)
-        ),
-    ];
+    return normalizeCookieList(value);
 }
 
 function parseNumber(value, fallback) {
