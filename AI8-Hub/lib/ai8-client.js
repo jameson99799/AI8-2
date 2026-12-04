@@ -3,11 +3,8 @@
 const AI8_DRAW_MODELS = [
     { model: "openai-draw", version: "gpt-image-2" },
     { model: "openai-draw", version: "gpt-image-2-5-flare" },
-    { model: "openai-draw", version: "gpt-image-2-5-sunburst" },
     { model: "openai-draw", version: "gpt-image-2-6-flare" },
     { model: "openai-draw", version: "gpt-image-2-6-sunburst" },
-    { model: "openai-draw", version: "gpt-image-1-5" },
-    { model: "openai-draw", version: "gpt-image-1" },
     { model: "google-draw", version: "nano-banana-pro" },
     { model: "google-draw", version: "nano-banana-2" },
     { model: "google-draw", version: "nano-banana-2-1" },
@@ -26,10 +23,8 @@ const AI8_DRAW_MODELS = [
     { model: "kling-draw", version: "kling-v3-omni" },
     { model: "kling-draw", version: "kling-kolors-v3" },
     { model: "kling-draw", version: "kling-kolors-v2-1" },
-    { model: "kling-draw", version: "kling-kolors-v2" },
     { model: "minimax-draw", version: "image-01" },
     { model: "minimax-draw", version: "image-01-live" },
-    { model: "volc-draw", version: "volc-img" },
     { model: "volc-draw", version: "volc-v5-lite" },
     { model: "volc-draw", version: "volc-v5-pro" },
     { model: "volc-draw", version: "volc-v4-5" },
@@ -99,14 +94,13 @@ const MIME_EXTENSION_MAP = {
 };
 
 /**
- * Builds the draw catalog from the official /draw/template response. `state`
- * lists each provider's known versions; `billing` is the set of chargeable
- * versions, which is how removed models (e.g. dall-e-3) are excluded.
+ * Builds the draw catalog from the official /draw/template response. The
+ * platform exposes the enabled versions per provider in `state.*.versions`;
+ * when that map is empty the provider publishes all `vo` versions. Versions
+ * that the platform no longer offers (e.g. dall-e-3) are therefore absent.
  */
 function parseDrawModelsFromTemplate(template) {
     const state = template?.state && typeof template.state === "object" ? template.state : {};
-    const billing = template?.billing && typeof template.billing === "object" ? template.billing : {};
-    const billingKeys = Object.keys(billing);
     const versions = new Set();
 
     for (const [providerKey, providerState] of Object.entries(state)) {
@@ -122,11 +116,7 @@ function parseDrawModelsFromTemplate(template) {
             ? Object.keys(providerState.vo)
             : [];
 
-        let candidates = enabledVersions.length > 0 ? enabledVersions : knownVersions;
-        if (providerKey === "openai-draw" && billingKeys.length > 0) {
-            candidates = [...new Set([...candidates, ...billingKeys])];
-        }
-
+        const candidates = enabledVersions.length > 0 ? enabledVersions : knownVersions;
         for (const version of candidates) {
             versions.add(version);
         }

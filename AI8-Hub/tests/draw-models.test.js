@@ -80,7 +80,7 @@ test("parseDrawModelsFromTemplate follows the official catalog", () => {
             blend: { enabled: true },
             describe: { enabled: true },
             "openai-draw": {
-                versions: { "gpt-image-2": true },
+                versions: { "gpt-image-2": true, "gpt-image-2-6-flare": true },
                 vo: { "gpt-image-1": 0, "gpt-image-2": 0, "dall-e-3": 0 },
             },
             "google-draw": {
@@ -98,11 +98,11 @@ test("parseDrawModelsFromTemplate follows the official catalog", () => {
 
     const versions = models.map(model => model.version);
 
-    // Billing-backed OpenAI versions are kept, including ones missing from the
-    // enabled list (gpt-image-1) while removed ones are dropped.
-    assert.ok(versions.includes("gpt-image-1"));
+    // Only the enabled versions the platform actually offers are advertised;
+    // billing-only and removed versions stay hidden.
     assert.ok(versions.includes("gpt-image-2"));
     assert.ok(versions.includes("gpt-image-2-6-flare"));
+    assert.ok(!versions.includes("gpt-image-1"));
     assert.ok(!versions.includes("dall-e-3"));
 
     // Providers with an empty enabled map fall back to the known list.
