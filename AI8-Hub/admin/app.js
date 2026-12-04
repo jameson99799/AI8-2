@@ -67,6 +67,11 @@ const elements = {
     unlimitedaiAllowedModels: document.getElementById("unlimitedaiAllowedModels"),
     unlimitedaiBlacklistedModels: document.getElementById("unlimitedaiBlacklistedModels"),
     unlimitedaiRequestTimeoutMs: document.getElementById("unlimitedaiRequestTimeoutMs"),
+    asrEnabled: document.getElementById("asrEnabled"),
+    asrBaseUrl: document.getElementById("asrBaseUrl"),
+    asrApiKeys: document.getElementById("asrApiKeys"),
+    asrDefaultModel: document.getElementById("asrDefaultModel"),
+    asrRequestTimeoutMs: document.getElementById("asrRequestTimeoutMs"),
     
     // Import / Export
     exportConfigBtn: document.getElementById("exportConfigBtn"),
@@ -322,6 +327,11 @@ async function saveGlobalConfig() {
             unlimitedaiAllowedModels: elements.unlimitedaiAllowedModels.value.trim(),
             unlimitedaiBlacklistedModels: elements.unlimitedaiBlacklistedModels.value.trim(),
             unlimitedaiRequestTimeoutMs: toNumberString(elements.unlimitedaiRequestTimeoutMs.value),
+            asrEnabled: elements.asrEnabled.value === "true",
+            asrBaseUrl: elements.asrBaseUrl.value.trim(),
+            asrApiKeys: elements.asrApiKeys.value,
+            asrDefaultModel: elements.asrDefaultModel.value.trim(),
+            asrRequestTimeoutMs: toNumberString(elements.asrRequestTimeoutMs.value),
         };
 
         const response = await requestJson("/admin/api/config", {
@@ -1442,6 +1452,11 @@ function renderConfig(config) {
     if (elements.unlimitedaiAllowedModels) elements.unlimitedaiAllowedModels.value = config.unlimitedaiAllowedModels || "";
     if (elements.unlimitedaiBlacklistedModels) elements.unlimitedaiBlacklistedModels.value = config.unlimitedaiBlacklistedModels || "";
     if (elements.unlimitedaiRequestTimeoutMs) elements.unlimitedaiRequestTimeoutMs.value = config.unlimitedaiRequestTimeoutMs || "";
+    if (elements.asrEnabled) elements.asrEnabled.value = config.asrEnabled === true ? "true" : "false";
+    if (elements.asrBaseUrl) elements.asrBaseUrl.value = config.asrBaseUrl || "";
+    if (elements.asrApiKeys) elements.asrApiKeys.value = config.asrApiKeys || "";
+    if (elements.asrDefaultModel) elements.asrDefaultModel.value = config.asrDefaultModel || "";
+    if (elements.asrRequestTimeoutMs) elements.asrRequestTimeoutMs.value = config.asrRequestTimeoutMs || "";
 }
 
 async function loadLogs() {

@@ -40,6 +40,7 @@ const {
 const { buildFreeGptClient, buildGptAllClient, buildLssClient, buildUnlimitedAiClient, fetchAggregatedModels, invalidateModelPool, isChannelCustomModel, isLssChatModel, proxyToCustomChannel, resolveTargetChannel, isBlacklisted, UNLIMITAI_CHANNEL_NAME } = require("./lib/channel-manager");
 const toolMarker = require("./lib/tool-marker");
 const { initHttpPool } = require("./lib/http-pool");
+const { AsrClient } = require("./lib/asr-client");
 
 const APP_NAME = "ai8-adapter";
 const STARTED_AT = new Date();
@@ -80,6 +81,11 @@ const unlimitedaiClientState = {
     signature: "",
 };
 
+const asrClientState = {
+    instance: null,
+    signature: "",
+};
+
 registerProcessLogging();
 announceAdminAccess("startup");
 
@@ -105,7 +111,7 @@ app.get("/", (req, res) => {
     const runtime = buildRuntimeSnapshot(req);
     res.json({
         admin_path: "/admin",
-        endpoints: ["/health", "/admin", "/admin/api/runtime", "/v1/models", "/v1/chat/completions", "/v1/images/generations", "/v1/images/edits", "/ai8/sessions", "/ai8/records/:sessionId"],
+        endpoints: ["/health", "/admin", "/admin/api/runtime", "/v1/models", "/v1/chat/completions", "/v1/messages", "/v1/images/generations", "/v1/images/edits", "/v1/audio/transcriptions", "/ai8/sessions", "/ai8/records/:sessionId"],
         name: APP_NAME,
         runtime,
         status: "ok",
@@ -1111,6 +1117,71 @@ app.post("/v1/images/edits", asyncHandler(async (req, res) => {
     }
 }));
 
+app.post(["/v1/audio/transcriptions", "/audio/transcriptions"], asyncHandler(async (req, res) => {
+    const config = getConfig();
+    if (config.asrEnabled !== true) {
+        throw createHttpError(
+            503,
+            "Speech-to-text is not enabled. Configure the ASR channel in /admin and turn it on first."
+        );
+    }
+    if (!config.asrBaseUrl) {
+        throw createHttpError(503, "ASR base URL is not configured. Set it in /admin.");
+    }
+
+    const contentType = String(req.headers["content-type"] || "");
+    if (!contentType.toLowerCase().includes("multipart/form-data")) {
+        throw createHttpError(
+            400,
+            "Only multipart/form-data transcription requests are supported (file/model/language fields)."
+        );
+    }
+
+    const parts = await simpleMultipartParser(req);
+    const files = parts.files || {};
+    if (Object.keys(files).length === 0) {
+        throw createHttpError(400, 'The "file" field with the audio payload is required.');
+    }
+
+    const client = getAsrClient();
+    const abortController = new AbortController();
+    req.on("close", () => abortController.abort());
+
+    const result = await client.transcribe({
+        fields: parts.fields || {},
+        files,
+        signal: abortController.signal,
+    });
+
+    if (abortController.signal.aborted) {
+        res.end();
+        return;
+    }
+
+    if (result.ok) {
+        res.status(result.status);
+        res.setHeader("content-type", result.contentType);
+        res.send(result.body);
+        return;
+    }
+
+    const failure = result.failure || {};
+    logger.warn("ASR upstream failed", {
+        status: failure.status,
+        network: failure.network === true,
+        body: String(failure.body || "").slice(0, 300),
+        model: parts.fields?.model || config.asrDefaultModel || null,
+    });
+
+    if (failure.network) {
+        throw createHttpError(502, `ASR upstream request failed: ${failure.body}`);
+    }
+
+    res.status(failure.status || 502);
+    res.setHeader("content-type", failure.contentType || "application/json");
+    res.send(failure.body || "");
+}));
+
 app.use((error, req, res, next) => {
     const normalizedError = normalizeRequestError(error);
     const status = normalizedError.status;
@@ -1661,6 +1732,26 @@ function getUnlimitedAiClient() {
         unlimitedaiClientState.signature = signature;
     }
     return unlimitedaiClientState.instance;
+}
+
+function getAsrClient() {
+    const config = getConfig();
+    const signature = JSON.stringify([
+        config.asrBaseUrl,
+        config.asrApiKeys,
+        config.asrDefaultModel,
+        config.asrRequestTimeoutMs,
+    ]);
+    if (!asrClientState.instance || asrClientState.signature !== signature) {
+        asrClientState.instance = new AsrClient({
+            baseUrl: config.asrBaseUrl,
+            apiKeys: config.asrApiKeys,
+            defaultModel: config.asrDefaultModel,
+            requestTimeoutMs: config.asrRequestTimeoutMs,
+        });
+        asrClientState.signature = signature;
+    }
+    return asrClientState.instance;
 }
 
 async function handleUnlimitedAiChatCompletion(req, res, model, body, config) {
@@ -2499,6 +2590,7 @@ function buildRuntimeSnapshot(req) {
                 Array.isArray(config.unlimitedaiCookies) &&
                 config.unlimitedaiCookies.length > 0 &&
                 config.unlimitedaiEnabled === true,
+            asr_ready: Boolean(config.asrBaseUrl) && config.asrEnabled === true,
         },
         config: {
             ai8_base_url: config.ai8BaseUrl,
@@ -2569,6 +2661,10 @@ function buildEffectiveConfigSummary(config) {
         unlimitedai_enabled: config.unlimitedaiEnabled ?? false,
         unlimitedai_base_url: config.unlimitedaiBaseUrl,
         unlimitedai_default_model: config.unlimitedaiDefaultModel,
+        asr_configured: Boolean(config.asrBaseUrl),
+        asr_enabled: config.asrEnabled ?? false,
+        asr_base_url: config.asrBaseUrl,
+        asr_default_model: config.asrDefaultModel,
     };
 }
 
