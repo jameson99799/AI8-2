@@ -62,11 +62,6 @@ const EDITABLE_FIELDS = [
     "unlimitedaiBlacklistedModels",
     "unlimitedaiCustomModels",
     "unlimitedaiRequestTimeoutMs",
-    "asrEnabled",
-    "asrBaseUrl",
-    "asrApiKeys",
-    "asrDefaultModel",
-    "asrRequestTimeoutMs",
     "ai8CustomModels",
     "gptallCustomModels",
     "freegptCustomModels",
@@ -183,11 +178,6 @@ class RuntimeConfigStore {
             unlimitedaiBlacklistedModels: this.runtimeConfig.unlimitedaiBlacklistedModels.join(","),
             unlimitedaiCustomModels: this.runtimeConfig.unlimitedaiCustomModels.join(","),
             unlimitedaiRequestTimeoutMs: this.runtimeConfig.unlimitedaiRequestTimeoutMs,
-            asrEnabled: this.runtimeConfig.asrEnabled,
-            asrBaseUrl: this.runtimeConfig.asrBaseUrl,
-            asrApiKeys: this.runtimeConfig.asrApiKeys.join("\n"),
-            asrDefaultModel: this.runtimeConfig.asrDefaultModel,
-            asrRequestTimeoutMs: this.runtimeConfig.asrRequestTimeoutMs,
             ai8CustomModels: this.runtimeConfig.ai8CustomModels.join(","),
             gptallCustomModels: this.runtimeConfig.gptallCustomModels.join(","),
             freegptCustomModels: this.runtimeConfig.freegptCustomModels.join(","),
@@ -267,11 +257,6 @@ class RuntimeConfigStore {
             unlimitedaiAllowedModels: process.env.UNLIMITAI_ALLOWED_MODELS,
             unlimitedaiBlacklistedModels: process.env.UNLIMITAI_BLACKLISTED_MODELS,
             unlimitedaiRequestTimeoutMs: process.env.UNLIMITAI_REQUEST_TIMEOUT_MS,
-            asrEnabled: process.env.ASR_ENABLED,
-            asrBaseUrl: process.env.ASR_BASE_URL,
-            asrApiKeys: process.env.ASR_API_KEYS,
-            asrDefaultModel: process.env.ASR_DEFAULT_MODEL,
-            asrRequestTimeoutMs: process.env.ASR_REQUEST_TIMEOUT_MS,
             unlimitedaiCustomModels: process.env.UNLIMITAI_CUSTOM_MODELS,
             ai8CustomModels: process.env.AI8_CUSTOM_MODELS,
             gptallCustomModels: process.env.GPTALL_CUSTOM_MODELS,
@@ -509,14 +494,6 @@ function normalizeConfig(source = {}) {
             source.unlimitedaiRequestTimeoutMs ?? source.UNLIMITAI_REQUEST_TIMEOUT_MS,
             300000
         ),
-        asrEnabled: parseBoolean(source.asrEnabled ?? source.ASR_ENABLED, false),
-        asrBaseUrl: normalizeString(source.asrBaseUrl || source.ASR_BASE_URL),
-        asrApiKeys: parseKeyList(source.asrApiKeys ?? source.ASR_API_KEYS),
-        asrDefaultModel: normalizeString(source.asrDefaultModel || source.ASR_DEFAULT_MODEL),
-        asrRequestTimeoutMs: parseNumber(
-            source.asrRequestTimeoutMs ?? source.ASR_REQUEST_TIMEOUT_MS,
-            120000
-        ),
     };
 }
 
@@ -560,22 +537,6 @@ function parseCsv(value) {
 // authentication pairs by the UnlimitedAI client's normalizer.
 function parseCookieList(value) {
     return normalizeCookieList(value);
-}
-
-// API keys for the ASR channel: one per line (commas also accepted).
-function parseKeyList(value) {
-    if (Array.isArray(value)) {
-        return [...new Set(value.map(item => normalizeString(item)).filter(Boolean))];
-    }
-
-    return [
-        ...new Set(
-            String(value || "")
-                .split(/[\r\n,]+/)
-                .map(item => item.trim())
-                .filter(Boolean)
-        ),
-    ];
 }
 
 function parseNumber(value, fallback) {

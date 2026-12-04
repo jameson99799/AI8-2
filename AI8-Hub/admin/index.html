@@ -269,30 +269,6 @@
                             <span>UnlimitedAI 模型黑名单 (逗号分隔)</span>
                             <input id="unlimitedaiBlacklistedModels" autocomplete="off" placeholder="如 chat-model-reasoning">
                         </label>
-                        <div class="field field-span-2 config-section-divider">语音转写 (ASR) 独立通道</div>
-                        <label class="field">
-                            <span>ASR 启用</span>
-                            <select id="asrEnabled">
-                                <option value="false">停用</option>
-                                <option value="true">启用</option>
-                            </select>
-                        </label>
-                        <label class="field">
-                            <span>ASR 请求超时毫秒</span>
-                            <input id="asrRequestTimeoutMs" type="number" placeholder="120000">
-                        </label>
-                        <label class="field field-span-2">
-                            <span>ASR 基础地址 (支持 OpenAI 转写接口的上游，如 new-api / Groq / OpenAI)</span>
-                            <input id="asrBaseUrl" autocomplete="off" placeholder="如 https://your-newapi.example.com 或 https://api.groq.com/openai/v1">
-                        </label>
-                        <label class="field field-span-2">
-                            <span>ASR API 密钥 (每行一个，可填多个轮换使用；无鉴权可留空)</span>
-                            <textarea id="asrApiKeys" rows="2" autocomplete="off" placeholder="sk-第一把密钥&#10;sk-第二把密钥" style="font-family: monospace; resize: vertical;"></textarea>
-                        </label>
-                        <label class="field field-span-2">
-                            <span>ASR 强制模型 (留空=使用客户端传入的模型)</span>
-                            <input id="asrDefaultModel" autocomplete="off" placeholder="如 whisper-1 / whisper-large-v3-turbo">
-                        </label>
                     </form>
                 </div>
             </section>
@@ -453,6 +429,6 @@
         </div>
     </div>
     
-    <script src="./app.js?v=12"></script>
+    <script src="./app.js?v=13"></script>
 </body>
 </html>

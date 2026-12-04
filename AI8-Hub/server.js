@@ -37,7 +37,7 @@ const {
     openAiToAnthropicChunk,
     openAiToAnthropicResponse,
 } = require("./lib/anthropic-format");
-const { buildFreeGptClient, buildGptAllClient, buildLssClient, buildUnlimitedAiClient, fetchAggregatedModels, invalidateModelPool, isChannelCustomModel, isLssChatModel, proxyToCustomChannel, resolveTargetChannel, isBlacklisted, UNLIMITAI_CHANNEL_NAME } = require("./lib/channel-manager");
+const { buildFreeGptClient, buildGptAllClient, buildLssClient, buildUnlimitedAiClient, fetchAggregatedModels, invalidateModelPool, isChannelCustomModel, isLssChatModel, proxyToCustomChannel, resolveTargetChannel, isBlacklisted, getChannelKeys, UNLIMITAI_CHANNEL_NAME } = require("./lib/channel-manager");
 const toolMarker = require("./lib/tool-marker");
 const { initHttpPool } = require("./lib/http-pool");
 const { AsrClient } = require("./lib/asr-client");
@@ -81,10 +81,7 @@ const unlimitedaiClientState = {
     signature: "",
 };
 
-const asrClientState = {
-    instance: null,
-    signature: "",
-};
+const asrChannelClients = new Map();
 
 registerProcessLogging();
 announceAdminAccess("startup");
@@ -104,6 +101,26 @@ app.use(compression({
         return compression.filter(req, res);
     },
 }));
+
+// Browser-based clients (extensions, web UIs) call this hub cross-origin.
+// Without these headers the browser rejects every response with
+// "TypeError: Failed to fetch"; preflight requests need an explicit answer.
+app.use((req, res, next) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+    res.setHeader(
+        "Access-Control-Allow-Headers",
+        "Authorization, Content-Type, Accept, x-api-key, anthropic-version, anthropic-beta, x-stainless-lang, *"
+    );
+    res.setHeader("Access-Control-Expose-Headers", "x-ai8-session-id, x-ai8-task-id, x-request-id");
+    res.setHeader("Access-Control-Max-Age", "86400");
+    if (req.method === "OPTIONS") {
+        res.status(204).end();
+        return;
+    }
+    next();
+});
+
 app.use(dynamicJsonBodyParser);
 app.use(requestLoggerMiddleware);
 
@@ -1117,17 +1134,11 @@ app.post("/v1/images/edits", asyncHandler(async (req, res) => {
     }
 }));
 
+// Speech-to-text is routed per channel: the request model identifies the
+// channel either by its 【channel】 suffix (as shown in /v1/models) or by the
+// bare model id, which is looked up in the aggregated pool.
 app.post(["/v1/audio/transcriptions", "/audio/transcriptions"], asyncHandler(async (req, res) => {
     const config = getConfig();
-    if (config.asrEnabled !== true) {
-        throw createHttpError(
-            503,
-            "Speech-to-text is not enabled. Configure the ASR channel in /admin and turn it on first."
-        );
-    }
-    if (!config.asrBaseUrl) {
-        throw createHttpError(503, "ASR base URL is not configured. Set it in /admin.");
-    }
 
     const contentType = String(req.headers["content-type"] || "");
     if (!contentType.toLowerCase().includes("multipart/form-data")) {
@@ -1143,12 +1154,36 @@ app.post(["/v1/audio/transcriptions", "/audio/transcriptions"], asyncHandler(asy
         throw createHttpError(400, 'The "file" field with the audio payload is required.');
     }
 
-    const client = getAsrClient();
+    const requestModel = String(parts.fields?.model || "").trim();
+    if (!requestModel) {
+        throw createHttpError(
+            400,
+            'The "model" field is required, e.g. "whisper-large-v3-turbo【your-channel】". Model ids are listed in /v1/models.'
+        );
+    }
+
+    const target = await resolveTranscriptionChannel(requestModel, config);
+    if (!target) {
+        throw createHttpError(
+            404,
+            `No enabled channel provides the transcription model "${requestModel}". ` +
+            "Use the exact id from /v1/models (including the 【channel】 suffix)."
+        );
+    }
+    if (!target.channel) {
+        throw createHttpError(
+            501,
+            `Channel "${target.channelName}" does not expose an audio transcription endpoint. ` +
+            "Add an OpenAI-compatible channel (e.g. Groq, new-api) and use its model id."
+        );
+    }
+
+    const client = getAsrChannelClient(target.channel);
     const abortController = new AbortController();
     req.on("close", () => abortController.abort());
 
     const result = await client.transcribe({
-        fields: parts.fields || {},
+        fields: { ...parts.fields, model: target.model },
         files,
         signal: abortController.signal,
     });
@@ -1169,8 +1204,9 @@ app.post(["/v1/audio/transcriptions", "/audio/transcriptions"], asyncHandler(asy
     logger.warn("ASR upstream failed", {
         status: failure.status,
         network: failure.network === true,
+        channel: target.channelName,
+        model: target.model,
         body: String(failure.body || "").slice(0, 300),
-        model: parts.fields?.model || config.asrDefaultModel || null,
     });
 
     if (failure.network) {
@@ -1734,24 +1770,82 @@ function getUnlimitedAiClient() {
     return unlimitedaiClientState.instance;
 }
 
-function getAsrClient() {
-    const config = getConfig();
-    const signature = JSON.stringify([
-        config.asrBaseUrl,
-        config.asrApiKeys,
-        config.asrDefaultModel,
-        config.asrRequestTimeoutMs,
-    ]);
-    if (!asrClientState.instance || asrClientState.signature !== signature) {
-        asrClientState.instance = new AsrClient({
-            baseUrl: config.asrBaseUrl,
-            apiKeys: config.asrApiKeys,
-            defaultModel: config.asrDefaultModel,
-            requestTimeoutMs: config.asrRequestTimeoutMs,
-        });
-        asrClientState.signature = signature;
+const NATIVE_CHANNEL_NAMES = new Set([
+    "AI8直连",
+    "ai8",
+    "gpt-all",
+    "gptall",
+    "freegpt",
+    "lsshirtai",
+    "lss",
+    "unlimitedai",
+]);
+
+function splitChannelSuffix(modelId) {
+    const match = /^(.*?)【(.*?)】$/.exec(String(modelId || "").trim());
+    return match
+        ? { model: match[1].trim(), channelName: match[2].trim() }
+        : { model: String(modelId || "").trim(), channelName: "" };
+}
+
+/**
+ * Finds the channel that should receive a transcription request. The model id
+ * comes from /v1/models, so it may carry a 【channel】 suffix; bare ids are
+ * resolved through the aggregated pool.
+ */
+async function resolveTranscriptionChannel(requestModel, config) {
+    const { model, channelName } = splitChannelSuffix(requestModel);
+
+    if (channelName) {
+        const channel = (config.customChannels || []).find(
+            candidate => candidate.name === channelName && candidate.enabled
+        );
+        if (channel) {
+            return { channel, channelName: channel.name, model };
+        }
+        if (NATIVE_CHANNEL_NAMES.has(channelName)) {
+            return { channel: null, channelName, model };
+        }
+        return null;
     }
-    return asrClientState.instance;
+
+    let models = [];
+    try {
+        models = await fetchAggregatedModels(getClient(), config, false, logger, false);
+    } catch {
+        models = [];
+    }
+
+    const entry = models.find(candidate => candidate.value === model || candidate.origId === model);
+    if (!entry) {
+        return null;
+    }
+
+    const channel = (config.customChannels || []).find(
+        candidate => candidate.name === entry._source && candidate.enabled
+    );
+    if (!channel) {
+        return { channel: null, channelName: String(entry._source || ""), model: entry.origId || model };
+    }
+    return { channel, channelName: channel.name, model: entry.origId || model };
+}
+
+function getAsrChannelClient(channel) {
+    const keys = getChannelKeys(channel);
+    const rotationEnabled = channel.keyRotationEnabled === true && keys.length > 1;
+    const signature = JSON.stringify([channel.baseUrl, keys, rotationEnabled]);
+
+    const cached = asrChannelClients.get(channel.name);
+    if (cached && cached.signature === signature) {
+        return cached.instance;
+    }
+
+    const instance = new AsrClient({
+        baseUrl: channel.baseUrl,
+        apiKeys: rotationEnabled ? keys : keys.slice(0, 1),
+    });
+    asrChannelClients.set(channel.name, { signature, instance });
+    return instance;
 }
 
 async function handleUnlimitedAiChatCompletion(req, res, model, body, config) {
@@ -2590,7 +2684,6 @@ function buildRuntimeSnapshot(req) {
                 Array.isArray(config.unlimitedaiCookies) &&
                 config.unlimitedaiCookies.length > 0 &&
                 config.unlimitedaiEnabled === true,
-            asr_ready: Boolean(config.asrBaseUrl) && config.asrEnabled === true,
         },
         config: {
             ai8_base_url: config.ai8BaseUrl,
@@ -2661,10 +2754,6 @@ function buildEffectiveConfigSummary(config) {
         unlimitedai_enabled: config.unlimitedaiEnabled ?? false,
         unlimitedai_base_url: config.unlimitedaiBaseUrl,
         unlimitedai_default_model: config.unlimitedaiDefaultModel,
-        asr_configured: Boolean(config.asrBaseUrl),
-        asr_enabled: config.asrEnabled ?? false,
-        asr_base_url: config.asrBaseUrl,
-        asr_default_model: config.asrDefaultModel,
     };
 }
 
