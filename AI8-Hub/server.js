@@ -689,7 +689,16 @@ async function runAi8DrawTask(client, { drawModel, bareModel, prompt, images = [
             quality,
         });
     } catch (error) {
-        logger.warn("AI8 draw submission failed", { model: bareModel, error: error.message });
+        const message = String(error?.message || "");
+        if (/绘图任务数量已达到上限/.test(message)) {
+            logger.warn("AI8 draw slot busy", { model: bareModel });
+            throw createHttpError(
+                429,
+                "AI8 账号当前已有绘图任务在进行（该账号同时只允许 1 个绘图任务）。" +
+                "请等待上一条完成后再试，或到 AI8 网页版画图页取消/查看该任务。上游返回：" + message
+            );
+        }
+        logger.warn("AI8 draw submission failed", { model: bareModel, error: message });
         throw error;
     }
 

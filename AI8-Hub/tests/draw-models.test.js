@@ -8,8 +8,11 @@ const {
     resolveDrawModel,
     sizeToAspectRatio,
     parseDrawVersionsFromChunk,
+    parseDrawModelsFromTemplate,
     classifyDrawProvider,
 } = require("../lib/ai8-client");
+
+const AI8Client = require("../lib/ai8-client");
 
 test("parseDrawVersionsFromChunk extracts enum values from minified chunk", () => {
     const chunk = "var l=function(e){return e.VolcImg=`volc-img`,e.VolcText=`volc-text`,e.V5Lite=`volc-v5-lite`,e}({}),m=function(e){return e.GPTImage2=`gpt-image-2`,e.DallE3=`dall-e-3`,e}({});";
@@ -64,4 +67,74 @@ test("static AI8_DRAW_MODELS covers every provider", () => {
     for (const expected of ["openai-draw", "google-draw", "xai-draw", "qwen-draw", "wan-draw", "kling-draw", "minimax-draw", "volc-draw", "mj", "niji"]) {
         assert.ok(providers.has(expected), `missing provider ${expected}`);
     }
+});
+
+test("the static catalog no longer advertises the removed dall-e-3 version", () => {
+    assert.ok(!AI8_DRAW_MODELS.some(model => model.version === "dall-e-3"));
+});
+
+test("parseDrawModelsFromTemplate follows the official catalog", () => {
+    const models = parseDrawModelsFromTemplate({
+        billing: { "gpt-image-1": {}, "gpt-image-2": {}, "gpt-image-2-6-flare": {} },
+        state: {
+            blend: { enabled: true },
+            describe: { enabled: true },
+            "openai-draw": {
+                versions: { "gpt-image-2": true },
+                vo: { "gpt-image-1": 0, "gpt-image-2": 0, "dall-e-3": 0 },
+            },
+            "google-draw": {
+                versions: {},
+                vo: { "nano-banana-pro": 4, "nano-banana-2-1": 0 },
+            },
+            "kling-draw": {
+                versions: { "kling-v3-omni": true, "kling-kolors-v2": false },
+                vo: { "kling-v3-omni": 0, "kling-kolors-v2": 0 },
+            },
+            mj: { enabled: true },
+            niji: { enabled: false },
+        },
+    });
+
+    const versions = models.map(model => model.version);
+
+    // Billing-backed OpenAI versions are kept, including ones missing from the
+    // enabled list (gpt-image-1) while removed ones are dropped.
+    assert.ok(versions.includes("gpt-image-1"));
+    assert.ok(versions.includes("gpt-image-2"));
+    assert.ok(versions.includes("gpt-image-2-6-flare"));
+    assert.ok(!versions.includes("dall-e-3"));
+
+    // Providers with an empty enabled map fall back to the known list.
+    assert.ok(versions.includes("nano-banana-pro"));
+    assert.ok(versions.includes("nano-banana-2-1"));
+
+    // Disabled versions/providers are excluded.
+    assert.ok(versions.includes("kling-v3-omni"));
+    assert.ok(!versions.includes("kling-kolors-v2"));
+    assert.ok(versions.includes("mj"));
+    assert.ok(!versions.includes("niji"));
+});
+
+test("fetchDrawModels uses the template endpoint and caches the result", async () => {
+    const client = new AI8Client({ authToken: "test-token", baseUrl: "https://example.com/api" });
+    const calls = [];
+    client.requestJson = async path => {
+        calls.push(path);
+        return {
+            billing: { "gpt-image-2": {} },
+            state: {
+                "openai-draw": { versions: { "gpt-image-2": true }, vo: {} },
+                "google-draw": { versions: {}, vo: { "nano-banana-pro": 4 } },
+                mj: { enabled: true },
+                niji: { enabled: true },
+            },
+        };
+    };
+
+    const models = await client.fetchDrawModels(true);
+    assert.deepEqual(calls, ["/draw/template"]);
+    assert.ok(models.some(model => model.version === "gpt-image-2"));
+    assert.ok(models.some(model => model.version === "nano-banana-pro"));
+    assert.ok(!models.some(model => model.version === "dall-e-3"));
 });

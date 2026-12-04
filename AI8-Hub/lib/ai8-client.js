@@ -2,17 +2,23 @@
 
 const AI8_DRAW_MODELS = [
     { model: "openai-draw", version: "gpt-image-2" },
+    { model: "openai-draw", version: "gpt-image-2-5-flare" },
+    { model: "openai-draw", version: "gpt-image-2-5-sunburst" },
+    { model: "openai-draw", version: "gpt-image-2-6-flare" },
+    { model: "openai-draw", version: "gpt-image-2-6-sunburst" },
     { model: "openai-draw", version: "gpt-image-1-5" },
     { model: "openai-draw", version: "gpt-image-1" },
-    { model: "openai-draw", version: "dall-e-3" },
     { model: "google-draw", version: "nano-banana-pro" },
     { model: "google-draw", version: "nano-banana-2" },
+    { model: "google-draw", version: "nano-banana-2-1" },
     { model: "google-draw", version: "nano-banana-2-lite" },
     { model: "google-draw", version: "nano-banana" },
     { model: "xai-draw", version: "grok-imagine-image-quality" },
     { model: "xai-draw", version: "grok-imagine-image" },
     { model: "qwen-draw", version: "qwen-image-2.0-pro" },
     { model: "qwen-draw", version: "qwen-image-2.0" },
+    { model: "qwen-draw", version: "qwen-image-max" },
+    { model: "qwen-draw", version: "qwen-image-plus" },
     { model: "wan-draw", version: "wan2.7-image-pro" },
     { model: "wan-draw", version: "wan2.7-image" },
     { model: "wan-draw", version: "wan2.6-t2i" },
@@ -91,6 +97,58 @@ const MIME_EXTENSION_MAP = {
     "image/gif": "gif",
     "image/webp": "webp",
 };
+
+/**
+ * Builds the draw catalog from the official /draw/template response. `state`
+ * lists each provider's known versions; `billing` is the set of chargeable
+ * versions, which is how removed models (e.g. dall-e-3) are excluded.
+ */
+function parseDrawModelsFromTemplate(template) {
+    const state = template?.state && typeof template.state === "object" ? template.state : {};
+    const billing = template?.billing && typeof template.billing === "object" ? template.billing : {};
+    const billingKeys = Object.keys(billing);
+    const versions = new Set();
+
+    for (const [providerKey, providerState] of Object.entries(state)) {
+        if (!providerState || typeof providerState !== "object") continue;
+        if (providerKey === "blend" || providerKey === "describe") continue;
+
+        const enabledVersions = providerState.versions && typeof providerState.versions === "object"
+            ? Object.entries(providerState.versions)
+                .filter(([, enabled]) => enabled !== false)
+                .map(([version]) => version)
+            : [];
+        const knownVersions = providerState.vo && typeof providerState.vo === "object"
+            ? Object.keys(providerState.vo)
+            : [];
+
+        let candidates = enabledVersions.length > 0 ? enabledVersions : knownVersions;
+        if (providerKey === "openai-draw" && billingKeys.length > 0) {
+            candidates = [...new Set([...candidates, ...billingKeys])];
+        }
+
+        for (const version of candidates) {
+            versions.add(version);
+        }
+    }
+
+    const models = [];
+    for (const version of versions) {
+        const provider = classifyDrawProvider(version);
+        if (provider) {
+            models.push({ model: provider, version });
+        }
+    }
+
+    for (const special of ["mj", "niji"]) {
+        if (state[special] && state[special].enabled === false) continue;
+        if (!models.some(entry => entry.version === special)) {
+            models.push({ model: special, version: special });
+        }
+    }
+
+    return models;
+}
 
 function getImageDimensions(buffer) {
     if (!Buffer.isBuffer(buffer) || buffer.length < 24) return null;
@@ -446,7 +504,7 @@ class AI8Client {
             return this._drawScrapeTask;
         }
 
-        const task = this._scrapeDrawModels().finally(() => {
+        const task = this._loadDrawModels().finally(() => {
             this._drawScrapeTask = null;
         });
         if (!forceRefresh) {
@@ -455,52 +513,82 @@ class AI8Client {
         return task;
     }
 
-    async _scrapeDrawModels() {
+    /**
+     * Prefers the official /draw/template catalog, then the legacy page scrape,
+     * then the built-in list. The template is authoritative: it drops versions
+     * the service removed (e.g. dall-e-3) and exposes newly added ones.
+     */
+    async _loadDrawModels() {
         try {
-            const origin = new URL(this.baseUrl).origin;
-            const pageHtml = await this._scrapeText(`${origin}/draw`);
-            const appName = pageHtml.match(/assets\/(app-[\w.-]+\.js)/)?.[1];
-            if (!appName) {
-                throw new Error("app bundle not found on /draw page");
+            const template = await this.requestJson("/draw/template", {
+                timeoutMs: TEMPLATE_FETCH_TIMEOUT_MS,
+            });
+            const models = parseDrawModelsFromTemplate(template);
+            if (models.length >= 5) {
+                this._drawModelsCache = { models, timestamp: Date.now() };
+                return models;
             }
-            const appJs = await this._scrapeText(`${origin}/assets/${appName}`);
-            const chunkNames = [...new Set(
-                [...appJs.matchAll(/assets\/(draw-[\w.-]+\.js)/g)].map(match => match[1])
-            )];
-            if (chunkNames.length === 0) {
-                throw new Error("no draw chunks referenced in app bundle");
-            }
-
-            const versions = new Set(["mj", "niji"]);
-            for (const chunkName of chunkNames) {
-                const chunkJs = await this._scrapeText(`${origin}/assets/${chunkName}`);
-                for (const version of parseDrawVersionsFromChunk(chunkJs)) {
-                    versions.add(version);
-                }
-            }
-
-            const models = [];
-            for (const version of versions) {
-                const provider = classifyDrawProvider(version);
-                if (provider) {
-                    models.push({ model: provider, version });
-                }
-            }
-            for (const special of ["mj", "niji"]) {
-                if (!models.some(entry => entry.version === special)) {
-                    models.push({ model: special, version: special });
-                }
-            }
-            if (models.length < 5) {
-                throw new Error(`implausible draw model list (${models.length} entries)`);
-            }
-
-            this._drawModelsCache = { models, timestamp: Date.now() };
-            return models;
         } catch (error) {
-            this._drawModelsCache = { models: AI8_DRAW_MODELS.map(entry => ({ ...entry })), timestamp: Date.now() };
-            return this._drawModelsCache.models;
+            // Fall through to the page scrape / built-in list.
         }
+
+        try {
+            const models = await this._scrapeDrawModels();
+            if (models.length >= 5) {
+                this._drawModelsCache = { models, timestamp: Date.now() };
+                return models;
+            }
+        } catch (error) {
+            // Fall through to the built-in list.
+        }
+
+        this._drawModelsCache = {
+            models: AI8_DRAW_MODELS.map(entry => ({ ...entry })),
+            timestamp: Date.now(),
+        };
+        return this._drawModelsCache.models;
+    }
+
+    async _scrapeDrawModels() {
+        const origin = new URL(this.baseUrl).origin;
+        const pageHtml = await this._scrapeText(`${origin}/draw`);
+        const appName = pageHtml.match(/assets\/(app-[\w.-]+\.js)/)?.[1];
+        if (!appName) {
+            throw new Error("app bundle not found on /draw page");
+        }
+        const appJs = await this._scrapeText(`${origin}/assets/${appName}`);
+        const chunkNames = [...new Set(
+            [...appJs.matchAll(/assets\/(draw-[\w.-]+\.js)/g)].map(match => match[1])
+        )];
+        if (chunkNames.length === 0) {
+            throw new Error("no draw chunks referenced in app bundle");
+        }
+
+        const versions = new Set(["mj", "niji"]);
+        for (const chunkName of chunkNames) {
+            const chunkJs = await this._scrapeText(`${origin}/assets/${chunkName}`);
+            for (const version of parseDrawVersionsFromChunk(chunkJs)) {
+                versions.add(version);
+            }
+        }
+
+        const models = [];
+        for (const version of versions) {
+            const provider = classifyDrawProvider(version);
+            if (provider) {
+                models.push({ model: provider, version });
+            }
+        }
+        for (const special of ["mj", "niji"]) {
+            if (!models.some(entry => entry.version === special)) {
+                models.push({ model: special, version: special });
+            }
+        }
+        if (models.length < 5) {
+            throw new Error(`implausible draw model list (${models.length} entries)`);
+        }
+
+        return models;
     }
 
     getDrawModel(name) {
@@ -1156,6 +1244,7 @@ module.exports.AI8_DRAW_MODELS = AI8_DRAW_MODELS;
 module.exports.resolveDrawModel = resolveDrawModel;
 module.exports.sizeToAspectRatio = sizeToAspectRatio;
 module.exports.parseDrawVersionsFromChunk = parseDrawVersionsFromChunk;
+module.exports.parseDrawModelsFromTemplate = parseDrawModelsFromTemplate;
 module.exports.classifyDrawProvider = classifyDrawProvider;
 module.exports.parseDrawImageEntry = parseDrawImageEntry;
 module.exports.getImageDimensions = getImageDimensions;
