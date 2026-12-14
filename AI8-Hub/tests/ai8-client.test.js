@@ -87,6 +87,36 @@ test("requestJson reports EdgeOne block pages instead of a generic non-JSON erro
     );
 });
 
+test("template fetch retries once on a transient network error", async () => {
+    const client = createClient();
+    let calls = 0;
+    client._fetch = async () => {
+        calls++;
+        if (calls === 1) throw new TypeError("fetch failed");
+        return new Response(JSON.stringify({ code: 0, data: { models: [{ value: "chat::m1" }] } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+        });
+    };
+
+    assert.deepEqual(await client.fetchModels({ forceRefresh: true }), [{ value: "chat::m1" }]);
+    assert.equal(calls, 2);
+});
+
+test("template fetch does not retry a caller abort", async () => {
+    const client = createClient();
+    const controller = new AbortController();
+    controller.abort();
+    let calls = 0;
+    client._fetch = async () => {
+        calls++;
+        throw new TypeError("fetch failed");
+    };
+
+    await assert.rejects(client.fetchTemplate({ signal: controller.signal }));
+    assert.equal(calls, 1);
+});
+
 test("AI8 auth-expired business errors are normalized to 401 even when upstream HTTP status is 200", () => {
     const client = createClient();
 

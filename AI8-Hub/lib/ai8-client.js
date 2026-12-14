@@ -61,8 +61,10 @@ function resolveDrawModel(name) {
 }
 
 const DRAW_SCRAPER_TTL_MS = 30 * 60 * 1000;
-// Cap for the /chat/tmpl catalog request; see fetchTemplate.
-const TEMPLATE_FETCH_TIMEOUT_MS = 15000;
+// Cap for the /chat/tmpl and /draw/template catalog requests. The upstream
+// catalogs are large and regularly take 5-25s, and the official web client
+// itself waits up to 120s, so a short cap turns normal slowness into errors.
+const TEMPLATE_FETCH_TIMEOUT_MS = 60000;
 
 function parseDrawVersionsFromChunk(js) {
     const versions = [];
@@ -444,7 +446,7 @@ class AI8Client {
         }
     }
 
-    async fetchTemplate({ forceRefresh = false } = {}) {
+    async fetchTemplate({ forceRefresh = false, signal } = {}) {
         const now = Date.now();
         if (!forceRefresh && this.templateCache.data && now < this.templateCache.expiresAt) {
             return this.templateCache.data;
@@ -453,7 +455,11 @@ class AI8Client {
         // The template endpoint is a small JSON list; without a dedicated cap
         // it inherits requestTimeoutMs (5 minutes) and a hung upstream would
         // stall every model listing that waits on it.
-        const data = await this.requestJson("/chat/tmpl", { timeoutMs: TEMPLATE_FETCH_TIMEOUT_MS });
+        const data = await this.requestJson("/chat/tmpl", {
+            signal,
+            timeoutMs: TEMPLATE_FETCH_TIMEOUT_MS,
+            retryOnNetworkError: true,
+        });
         if (!Array.isArray(data?.models) || data.models.length === 0 ||
             !data.models.every(model => model && typeof model.value === "string" && model.value.trim())) {
             throw this._buildError("AI8 对话模型目录为空或格式异常，请检查账号登录状态后重新获取模型。", 502);
@@ -565,6 +571,7 @@ class AI8Client {
         try {
             const template = await this.requestJson("/draw/template", {
                 timeoutMs: TEMPLATE_FETCH_TIMEOUT_MS,
+                retryOnNetworkError: true,
             });
             const models = parseDrawModelsFromTemplate(template);
             if (models.length >= 5) {
@@ -1012,7 +1019,22 @@ class AI8Client {
     }
 
     async requestJson(path, options = {}) {
-        const response = await this._fetch(path, options);
+        let response;
+        try {
+            response = await this._fetch(path, options);
+        } catch (error) {
+            // A dropped connection before any response is safe to retry for
+            // idempotent catalog reads; a caller abort or a timeout is not.
+            const transient = options.retryOnNetworkError === true &&
+                !options.signal?.aborted &&
+                error?.name !== "TimeoutError" &&
+                !/aborted due to timeout/i.test(error?.message || "") &&
+                /fetch failed|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|socket hang up/i.test(error?.message || "");
+            if (!transient) {
+                throw error;
+            }
+            response = await this._fetch(path, options);
+        }
 
         let payload;
         if (typeof response.text !== "function") {
