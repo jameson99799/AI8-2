@@ -333,6 +333,27 @@ function findApiGatewayUrl(text) {
     return match ? match[0].replace(/\/+$/, "") : null;
 }
 
+function getApiBaseDiscoveryOrigins(baseUrl) {
+    const origins = [];
+    try {
+        const configuredUrl = new URL(baseUrl);
+        const canonicalOrigin = "https://ai8.rcouyi.com";
+        const isGatewayHost = configuredUrl.hostname.startsWith("api-");
+        const isAi8Host = configuredUrl.hostname === "ai8.rcouyi.com" || configuredUrl.hostname.endsWith(".rcouyi.com");
+
+        if (isGatewayHost) {
+            origins.push(canonicalOrigin);
+        }
+        origins.push(configuredUrl.origin);
+        if (isAi8Host && !origins.includes(canonicalOrigin)) {
+            origins.push(canonicalOrigin);
+        }
+    } catch {
+        origins.push("https://ai8.rcouyi.com");
+    }
+    return [...new Set(origins)];
+}
+
 /**
  * The AI8 web app keeps a stable domain and loads its API gateway host from
  * the front-end bundle. When the gateway rotates, the old base URL starts
@@ -983,13 +1004,13 @@ class AI8Client {
         return payload.data;
     }
 
-    async _discoverApiBaseUrl() {
-        if (this._resolvedApiBaseUrl) {
-            return null;
-        }
-
+    async _discoverApiBaseUrl({ forceRefresh = false, currentBaseUrl = null } = {}) {
         if (this._apiBaseDiscoveryTask) {
             return this._apiBaseDiscoveryTask;
+        }
+
+        if (!forceRefresh && this._resolvedApiBaseUrl) {
+            return null;
         }
 
         if (Date.now() - this._apiBaseDiscoveryFailedAt < API_BASE_DISCOVERY_COOLDOWN_MS) {
@@ -999,16 +1020,23 @@ class AI8Client {
         this._apiBaseDiscoveryTask = (async () => {
             let discovered = null;
             try {
-                discovered = await discoverApiBaseUrlFromSite(new URL(this.baseUrl).origin);
+                for (const origin of getApiBaseDiscoveryOrigins(this.baseUrl)) {
+                    discovered = await discoverApiBaseUrlFromSite(origin);
+                    if (discovered) {
+                        break;
+                    }
+                }
             } catch {
                 discovered = null;
             }
 
-            if (!discovered || discovered === this.baseUrl) {
+            if (!discovered || discovered === this.baseUrl || discovered === currentBaseUrl ||
+                discovered === this._resolvedApiBaseUrl) {
                 this._apiBaseDiscoveryFailedAt = Date.now();
                 return null;
             }
 
+            this._apiBaseDiscoveryFailedAt = 0;
             return discovered;
         })();
 
@@ -1073,16 +1101,21 @@ class AI8Client {
             });
         };
 
+        const requestBaseUrl = this._resolvedApiBaseUrl || this.baseUrl;
         const response = await send();
         if (!isHtmlResponse(response) || typeof requestBody?.pipe === "function") {
             return response;
         }
 
-        // The configured base URL answered with a page instead of the JSON API
-        // (AI8 moved its API to a new gateway host). Recover by reading the
-        // current gateway out of the web app's bundle, then retry once.
-        const discoveredBaseUrl = await this._discoverApiBaseUrl();
-        if (!discoveredBaseUrl) {
+        // The configured or previously resolved base URL answered with a page
+        // instead of the JSON API (AI8 rotates gateway hosts). A resolved
+        // gateway that suddenly serves HTML must be rediscovered, not reused
+        // forever; then retry once against the current gateway.
+        const discoveredBaseUrl = await this._discoverApiBaseUrl({
+            forceRefresh: Boolean(this._resolvedApiBaseUrl),
+            currentBaseUrl: requestBaseUrl,
+        });
+        if (!discoveredBaseUrl || discoveredBaseUrl === requestBaseUrl) {
             return response;
         }
 

@@ -84,6 +84,85 @@ test("reports a non-JSON response and stops retrying discovery after a failure",
     assert.equal(calls.filter(call => call.url === `${SITE_ORIGIN}/`).length, 1);
 });
 
+test("rediscovers the gateway when a previously resolved gateway rotates", async (t) => {
+    const FIRST_GATEWAY_ORIGIN = "https://api-first.example.com";
+    const SECOND_GATEWAY_ORIGIN = "https://api-second.example.com";
+    let currentGatewayOrigin = FIRST_GATEWAY_ORIGIN;
+    let rotated = false;
+    const client = new AI8Client({ authToken: "token-1", baseUrl: `${SITE_ORIGIN}/api` });
+    const calls = withMockFetch(t, target => {
+        if (target === `${SITE_ORIGIN}/api/chat/session`) {
+            return htmlResponse("<!DOCTYPE html><html><body>app shell</body></html>");
+        }
+        if (target === `${SITE_ORIGIN}/`) {
+            return htmlResponse('<html><body><script src="/assets/app-abc.js"></script></body></html>');
+        }
+        if (target === `${SITE_ORIGIN}/assets/app-abc.js`) {
+            return new Response(`const config={api:"${currentGatewayOrigin}/api"};`, {
+                status: 200,
+                headers: { "content-type": "application/javascript" },
+            });
+        }
+        if (target === `${FIRST_GATEWAY_ORIGIN}/api/chat/session`) {
+            return rotated
+                ? htmlResponse("<!DOCTYPE html><html><body>retired gateway</body></html>")
+                : jsonResponse({ code: 0, data: { id: 1 } });
+        }
+        if (target === `${SECOND_GATEWAY_ORIGIN}/api/chat/session`) {
+            return jsonResponse({ code: 0, data: { id: 2 } });
+        }
+        return new Response("not found", { status: 404 });
+    });
+
+    assert.deepEqual(
+        await client.requestJson("/chat/session", { method: "POST", body: { model: "chat::m1" } }),
+        { id: 1 },
+    );
+
+    rotated = true;
+    currentGatewayOrigin = SECOND_GATEWAY_ORIGIN;
+
+    assert.deepEqual(
+        await client.requestJson("/chat/session", { method: "POST", body: { model: "chat::m1" } }),
+        { id: 2 },
+    );
+    assert.ok(calls.some(call => call.url === `${SECOND_GATEWAY_ORIGIN}/api/chat/session`));
+});
+
+test("discovers the current gateway from the canonical site when the configured gateway is retired", async (t) => {
+    const RETIRED_GATEWAY_ORIGIN = "https://api-old.rcouyi.com";
+    const CURRENT_GATEWAY_ORIGIN = "https://api-current.example.com";
+    const CANONICAL_ORIGIN = "https://ai8.rcouyi.com";
+    const client = new AI8Client({ authToken: "token-1", baseUrl: `${RETIRED_GATEWAY_ORIGIN}/api` });
+    const calls = withMockFetch(t, target => {
+        if (target === `${RETIRED_GATEWAY_ORIGIN}/api/chat/session`) {
+            return htmlResponse("<!DOCTYPE html><html><body>retired gateway</body></html>");
+        }
+        if (target === `${RETIRED_GATEWAY_ORIGIN}/`) {
+            return htmlResponse("<html><body>no bundle here</body></html>");
+        }
+        if (target === `${CANONICAL_ORIGIN}/`) {
+            return htmlResponse('<html><body><script src="/assets/app-abc.js"></script></body></html>');
+        }
+        if (target === `${CANONICAL_ORIGIN}/assets/app-abc.js`) {
+            return new Response(`const config={api:"${CURRENT_GATEWAY_ORIGIN}/api"};`, {
+                status: 200,
+                headers: { "content-type": "application/javascript" },
+            });
+        }
+        if (target === `${CURRENT_GATEWAY_ORIGIN}/api/chat/session`) {
+            return jsonResponse({ code: 0, data: { id: 3 } });
+        }
+        return new Response("not found", { status: 404 });
+    });
+
+    assert.deepEqual(
+        await client.requestJson("/chat/session", { method: "POST", body: { model: "chat::m1" } }),
+        { id: 3 },
+    );
+    assert.ok(calls.some(call => call.url === `${CURRENT_GATEWAY_ORIGIN}/api/chat/session`));
+});
+
 test("does not probe the site when the configured API already answers with JSON", async (t) => {
     const client = new AI8Client({ authToken: "token-1", baseUrl: `${SITE_ORIGIN}/api` });
     const calls = withMockFetch(t, target => {
