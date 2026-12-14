@@ -37,7 +37,7 @@ const {
     openAiToAnthropicChunk,
     openAiToAnthropicResponse,
 } = require("./lib/anthropic-format");
-const { buildFreeGptClient, buildGptAllClient, buildLssClient, buildUnlimitedAiClient, fetchAggregatedModels, invalidateModelPool, isChannelCustomModel, isLssChatModel, proxyToCustomChannel, resolveTargetChannel, isBlacklisted, getChannelKeys, UNLIMITAI_CHANNEL_NAME } = require("./lib/channel-manager");
+const { buildFreeGptClient, buildGptAllClient, buildLssClient, buildUnlimitedAiClient, fetchAggregatedModels, getModelPoolWarnings, invalidateModelPool, isChannelCustomModel, isLssChatModel, proxyToCustomChannel, resolveTargetChannel, isBlacklisted, getChannelKeys, UNLIMITAI_CHANNEL_NAME } = require("./lib/channel-manager");
 const toolMarker = require("./lib/tool-marker");
 const { initHttpPool } = require("./lib/http-pool");
 const { AsrClient } = require("./lib/asr-client");
@@ -253,6 +253,7 @@ app.get("/admin/api/models", requireAdminAuth, asyncHandler(async (req, res) => 
     res.json({
         count: models.length,
         data: buildAdminModelsList(models),
+        warnings: getModelPoolWarnings(),
         default_model: toDisplayModelId(config.ai8DefaultModel),
         object: "list",
         openai: buildModelsList(models),

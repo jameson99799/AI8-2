@@ -400,9 +400,13 @@ class AI8Client {
         // it inherits requestTimeoutMs (5 minutes) and a hung upstream would
         // stall every model listing that waits on it.
         const data = await this.requestJson("/chat/tmpl", { timeoutMs: TEMPLATE_FETCH_TIMEOUT_MS });
+        if (!Array.isArray(data?.models) || data.models.length === 0 ||
+            !data.models.every(model => model && typeof model.value === "string" && model.value.trim())) {
+            throw this._buildError("AI8 对话模型目录为空或格式异常，请检查账号登录状态后重新获取模型。", 502);
+        }
         this.templateCache = {
             data,
-            expiresAt: now + this.modelCacheTtlMs,
+            expiresAt: Date.now() + this.modelCacheTtlMs,
         };
         return data;
     }

@@ -88,12 +88,12 @@ test("does not probe the site when the configured API already answers with JSON"
     const client = new AI8Client({ authToken: "token-1", baseUrl: `${SITE_ORIGIN}/api` });
     const calls = withMockFetch(t, target => {
         if (target === `${SITE_ORIGIN}/api/chat/tmpl`) {
-            return jsonResponse({ code: 0, data: { models: [] } });
+            return jsonResponse({ code: 0, data: { models: [{ value: "chat::m1" }] } });
         }
         return new Response("unexpected", { status: 500 });
     });
 
-    assert.deepEqual(await client.fetchModels(), []);
+    assert.deepEqual(await client.fetchModels(), [{ value: "chat::m1" }]);
     assert.equal(calls.length, 1);
     assert.equal(calls[0].url, `${SITE_ORIGIN}/api/chat/tmpl`);
 });

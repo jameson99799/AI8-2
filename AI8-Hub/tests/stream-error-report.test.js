@@ -19,6 +19,7 @@ const DEPLETED_MESSAGE =
     "https://ai.studio/projects to manage your project and billing.";
 
 const upstreamState = {
+    templateError: null,
     sessionStatus: 200,
     sessionPayload: { code: 0, data: { id: 4242, model: "openai_chat::stream-test-model", uid: 1 } },
     completionsFrames: [],
@@ -36,6 +37,7 @@ const mockUpstream = http.createServer((req, res) => {
     };
 
     if (url.pathname === "/api/chat/tmpl") {
+        if (upstreamState.templateError) return sendJson({ code: 1001, err: upstreamState.templateError });
         return sendJson({
             code: 0,
             data: {
@@ -51,6 +53,13 @@ const mockUpstream = http.createServer((req, res) => {
                 ],
             },
         });
+    }
+
+    if (url.pathname === "/api/draw/template") {
+        return sendJson({ code: 0, data: { state: {
+            "google-draw": { vo: { "nano-banana": 0, "nano-banana-2": 1, "nano-banana-pro": 2 } },
+            mj: { enabled: true }, niji: { enabled: true },
+        } } });
     }
 
     if (url.pathname === "/api/chat/session") {
@@ -141,6 +150,23 @@ test("upstream failures during a stream surface the real message and a clean end
     });
     t.after(() => hub.kill());
     await waitForHub(`http://127.0.0.1:${hubPort}/health`);
+
+    await t.test("admin model refresh reports chat auth failure without dropping the previous catalog", async () => {
+        const url = `http://127.0.0.1:${hubPort}/admin/api/models?token=test-admin&refresh=true`;
+        const initial = await (await fetch(url)).json();
+        assert.ok(initial.data.some(model => model.origId === "openai_chat::stream-test-model"));
+        upstreamState.templateError = "授权登陆已过期，请重新登陆";
+        try {
+            const failed = await (await fetch(url)).json();
+            assert.ok(failed.data.some(model => model.origId === "openai_chat::stream-test-model"));
+            assert.ok(failed.data.some(model => model.origId === "nano-banana"));
+            assert.match(failed.warnings[0].message, /授权登陆已过期/);
+        } finally {
+            upstreamState.templateError = null;
+        }
+        const recovered = await (await fetch(url)).json();
+        assert.deepEqual(recovered.warnings, []);
+    });
 
     const post = body =>
         fetch(`http://127.0.0.1:${hubPort}/v1/chat/completions`, {

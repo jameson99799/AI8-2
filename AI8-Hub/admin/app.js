@@ -697,9 +697,11 @@ async function fetchModels(forceRefresh) {
         const models = Array.isArray(payload.data) ? payload.data : [];
         state.models = models;
         renderGlobalModels(models);
+        if (payload.warnings?.length) {
+            elements.modelsMeta.textContent = payload.warnings.map(warning => warning.message).join("\n");
+        }
     } catch (error) {
         elements.modelsMeta.textContent = error.message;
-        elements.modelsList.innerHTML = "";
     }
 }
 
@@ -1071,7 +1073,18 @@ window.refreshChannelModelPool = async function(btn) {
         state.models = Array.isArray(payload.data) ? payload.data : [];
         renderGlobalModels(state.models);
         renderChannelModelChecklist();
-        btn.textContent = "✅ 已更新";
+        const warnings = payload.warnings || [];
+        if (warnings.length) {
+            elements.modelsMeta.textContent = warnings.map(warning => warning.message).join("\n");
+        }
+        const sourceKey = channelSourceKey(sourceId);
+        const channelWarning = warnings.find(warning => warning.source === sourceKey);
+        if (channelWarning) {
+            btn.textContent = oldText;
+            alert(channelWarning.message);
+        } else {
+            btn.textContent = "✅ 已更新";
+        }
     } catch (e) {
         alert("获取最新模型失败: " + e.message);
         btn.textContent = oldText;

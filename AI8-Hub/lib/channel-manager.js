@@ -457,9 +457,16 @@ function invalidateModelPool() {
         ttl: modelCache.ttl
     };
     clearResolutionCache();
+    modelPoolWarnings = [];
 }
 
 let modelRefreshTask = null;
+let modelRefreshForced = false;
+let modelPoolWarnings = [];
+
+function getModelPoolWarnings() {
+    return modelPoolWarnings.map(warning => ({ ...warning }));
+}
 
 function serveAggregatedModels(config, forAdmin) {
     return filterCachedModels(withCustomModels(modelCache.models, config), config, forAdmin);
@@ -472,6 +479,7 @@ function startAggregation(client, config, logger, forAdmin, forceRefresh) {
         }
     });
     modelRefreshTask = task;
+    modelRefreshForced = forceRefresh;
     return task;
 }
 
@@ -488,6 +496,12 @@ async function fetchAggregatedModels(client, config, forceRefresh, logger, forAd
     // both wait for a real aggregation. Concurrent callers join the in-flight
     // task instead of stacking duplicate upstream fetches.
     if (forceRefresh) {
+        if (modelRefreshTask) {
+            const alreadyForced = modelRefreshForced;
+            await modelRefreshTask;
+            if (alreadyForced) return serveAggregatedModels(config, forAdmin);
+            return fetchAggregatedModels(client, config, true, logger, forAdmin);
+        }
         await startAggregation(client, config, logger, forAdmin, true);
         return serveAggregatedModels(config, forAdmin);
     }
@@ -511,6 +525,7 @@ async function fetchAggregatedModels(client, config, forceRefresh, logger, forAd
 
 async function aggregateUpstreamModels(client, config, logger, forAdmin = false, forceRefresh = false) {
     const fetchTasks = [];
+    const warnings = [];
     // Admin listings may inspect the catalog before the channel is enabled so
     // the whitelist/blacklist can be prepared. Client listings stay hidden
     // until the channel is actually turned on.
@@ -523,7 +538,13 @@ async function aggregateUpstreamModels(client, config, logger, forAdmin = false,
                 .then(rawAi8Models => rawAi8Models.map(m => ({ ...m })))
                 .catch(e => {
                     if (logger) logger.warn("Failed to fetch AI8 models", { error: String(e) });
-                    return [];
+                    const previous = modelCache.models.filter(m => m._source === "ai8" && !m._isDraw && !m._custom);
+                    warnings.push({
+                        source: "ai8",
+                        message: `AI8 对话模型刷新失败：${e.message || String(e)}。` +
+                            (previous.length ? "已保留上次成功列表，当前不是最新数据。" : "未获取到对话模型，请检查渠道凭据后重试。"),
+                    });
+                    return previous;
                 })
         );
         if (typeof client.fetchDrawModels === "function") {
@@ -647,6 +668,7 @@ async function aggregateUpstreamModels(client, config, logger, forAdmin = false,
             origId: "gpt-image-2",
             attr: { providerName: "ai8", capabilities: { image: true } },
             _source: "ai8",
+            _isDraw: true,
         });
     }
 
@@ -739,6 +761,7 @@ async function aggregateUpstreamModels(client, config, logger, forAdmin = false,
         timestamp: Date.now(),
         ttl: modelCache.ttl
     };
+    modelPoolWarnings = warnings;
 
     clearResolutionCache();
 
@@ -1320,3 +1343,4 @@ async function proxyToCustomChannel(req, res, targetChannel, actualModel, body, 
 }
 
 module.exports = { buildGptAllClient, buildFreeGptClient, buildLssClient, buildUnlimitedAiClient, clearResolutionCache, fetchAggregatedModels, invalidateModelPool, isChannelCustomModel, isLssChatModel, toLssAggregatedModel, toUnlimitedAiAggregatedModel, withCustomModels, proxyToCustomChannel, resolveTargetChannel, isBlacklisted, filterCachedModels, sanitizeToolSchemas, getChannelKeys, pickChannelKey, isChannelKeyRotationEnabled, LSS_CHANNEL_NAME, LSS_MODEL_SUFFIX, UNLIMITAI_CHANNEL_NAME, UNLIMITAI_MODEL_SUFFIX };
+module.exports.getModelPoolWarnings = getModelPoolWarnings;
