@@ -127,6 +127,11 @@ test("rediscovers the gateway when a previously resolved gateway rotates", async
         { id: 2 },
     );
     assert.ok(calls.some(call => call.url === `${SECOND_GATEWAY_ORIGIN}/api/chat/session`));
+    const sessionSignals = calls
+        .filter(call => call.url.endsWith("/api/chat/session"))
+        .map(call => call.options.signal);
+    assert.equal(sessionSignals.length, 4);
+    assert.notEqual(sessionSignals[2], sessionSignals[3]);
 });
 
 test("discovers the current gateway from the canonical site when the configured gateway is retired", async (t) => {

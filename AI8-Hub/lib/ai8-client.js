@@ -1,5 +1,12 @@
 "use strict";
 
+let UndiciProxyAgent = null;
+try {
+    UndiciProxyAgent = require("undici").ProxyAgent;
+} catch {
+    UndiciProxyAgent = null;
+}
+
 const AI8_DRAW_MODELS = [
     { model: "openai-draw", version: "gpt-image-2" },
     { model: "openai-draw", version: "gpt-image-2-5-flare" },
@@ -299,13 +306,29 @@ const API_BASE_DISCOVERY_COOLDOWN_MS = 5 * 60 * 1000;
 const API_GATEWAY_URL_PATTERN = /https?:\/\/api-[a-z0-9-]+(?:\.[a-z0-9-]+)+\/api\b/gi;
 const API_BASE_DISCOVERY_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/132.0.0.0 Safari/537.36";
+const AI8_WEB_ORIGIN = "https://ai8.rcouyi.com";
+const AI8_WEB_REFERER = "https://ai8.rcouyi.com/chat";
+const AI8_WEB_USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 6.0; Nexus 5 Build/MRA58N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Mobile Safari/537.36";
+
+function isEdgeOneBlockText(text) {
+    const value = String(text || "");
+    return /EdgeOne/i.test(value) ||
+        value.includes("请求已被站点的安全策略拦截") ||
+        /Restricted Access/i.test(value);
+}
+
+function edgeOneBlockError() {
+    return "AI8 网关被 Tencent EdgeOne 安全策略拦截，当前服务器出口 IP 或请求被限制。/" +
+        "请先更新 AI8 Token 并稍后重试；若持续出现，请为 Hub 配置 AI8_PROXY_URL 使用未被拦截的代理出口。";
+}
 
 function isHtmlResponse(response) {
     const contentType = String(response?.headers?.get?.("content-type") || "").toLowerCase();
     return contentType.includes("text/html") || contentType.includes("application/xhtml");
 }
 
-async function fetchTextQuietly(url) {
+async function fetchTextQuietly(url, dispatcher = null) {
     try {
         const response = await fetch(url, {
             headers: {
@@ -313,6 +336,7 @@ async function fetchTextQuietly(url) {
                 accept: "text/html,application/javascript,*/*",
             },
             signal: AbortSignal.timeout(API_BASE_DISCOVERY_TIMEOUT_MS),
+            ...(dispatcher ? { dispatcher } : {}),
         });
         if (!response.ok) {
             return "";
@@ -359,8 +383,8 @@ function getApiBaseDiscoveryOrigins(baseUrl) {
  * the front-end bundle. When the gateway rotates, the old base URL starts
  * answering with the SPA HTML, so read the current gateway from the bundle.
  */
-async function discoverApiBaseUrlFromSite(origin) {
-    const html = await fetchTextQuietly(`${origin}/`);
+async function discoverApiBaseUrlFromSite(origin, dispatcher = null) {
+    const html = await fetchTextQuietly(`${origin}/`, dispatcher);
     const inlineGateway = findApiGatewayUrl(html);
     if (inlineGateway) {
         return inlineGateway;
@@ -376,7 +400,7 @@ async function discoverApiBaseUrlFromSite(origin) {
     }
 
     for (const scriptUrl of scriptUrls.slice(0, 12)) {
-        const gateway = findApiGatewayUrl(await fetchTextQuietly(scriptUrl));
+        const gateway = findApiGatewayUrl(await fetchTextQuietly(scriptUrl, dispatcher));
         if (gateway) {
             return gateway;
         }
@@ -392,7 +416,16 @@ class AI8Client {
         this._apiBaseDiscoveryTask = null;
         this._apiBaseDiscoveryFailedAt = 0;
         this.authToken = String(options.authToken || "").trim();
-        this.xAppVersion = String(options.xAppVersion || "3.0.1").trim();
+        this.xAppVersion = String(options.xAppVersion || "3.5.2").trim();
+        this.proxyUrl = String(options.proxyUrl || process.env.AI8_PROXY_URL || "").trim();
+        this._dispatcher = null;
+        if (this.proxyUrl && UndiciProxyAgent) {
+            try {
+                this._dispatcher = new UndiciProxyAgent(this.proxyUrl);
+            } catch {
+                this._dispatcher = null;
+            }
+        }
         this.defaultModel = String(options.defaultModel || "").trim();
         this.requestTimeoutMs = Number.isFinite(Number(options.requestTimeoutMs))
             ? Number(options.requestTimeoutMs)
@@ -990,6 +1023,9 @@ class AI8Client {
             try {
                 payload = JSON.parse(text);
             } catch {
+                if (response.status === 567 || isEdgeOneBlockText(text)) {
+                    throw this._buildError(edgeOneBlockError(), 502);
+                }
                 throw this._buildError(
                     `AI8 returned a non-JSON response for ${path}: ${text.slice(0, 200)}`,
                     502
@@ -1021,7 +1057,7 @@ class AI8Client {
             let discovered = null;
             try {
                 for (const origin of getApiBaseDiscoveryOrigins(this.baseUrl)) {
-                    discovered = await discoverApiBaseUrlFromSite(origin);
+                    discovered = await discoverApiBaseUrlFromSite(origin, this._dispatcher);
                     if (discovered) {
                         break;
                     }
@@ -1060,6 +1096,10 @@ class AI8Client {
         const requestHeaders = {
             Authorization: this.authToken,
             "X-APP-VERSION": this.xAppVersion,
+            "X-Locale": "zh-CN",
+            "User-Agent": AI8_WEB_USER_AGENT,
+            Origin: AI8_WEB_ORIGIN,
+            Referer: AI8_WEB_REFERER,
             ...headers,
         };
 
@@ -1077,9 +1117,9 @@ class AI8Client {
             }
         }
 
-        const mergedSignal = signal
+        const makeSignal = () => (signal
             ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
-            : AbortSignal.timeout(timeoutMs);
+            : AbortSignal.timeout(timeoutMs));
 
         const send = () => {
             const url = new URL(path.replace(/^\/+/, ""), `${this._resolvedApiBaseUrl || this.baseUrl}/`);
@@ -1097,7 +1137,8 @@ class AI8Client {
                 body: requestBody,
                 headers: requestHeaders,
                 method,
-                signal: mergedSignal,
+                signal: makeSignal(),
+                ...(this._dispatcher ? { dispatcher: this._dispatcher } : {}),
             });
         };
 
@@ -1141,6 +1182,9 @@ class AI8Client {
         }
 
         if (typeof source === "string") {
+            if (Number(status) === 567 || isEdgeOneBlockText(source)) {
+                return this._buildError(edgeOneBlockError(), 502);
+            }
             return this._buildError(source, status);
         }
 

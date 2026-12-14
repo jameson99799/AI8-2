@@ -2858,6 +2858,7 @@ function getClient(options = {}) {
         ai8DefaultModel: config.ai8DefaultModel,
         ai8RequestTimeoutMs: config.ai8RequestTimeoutMs,
         ai8XAppVersion: config.ai8XAppVersion,
+        ai8ProxyUrl: config.ai8ProxyUrl,
     });
 
     if (!clientState.instance || clientState.signature !== signature) {
@@ -2867,6 +2868,7 @@ function getClient(options = {}) {
             defaultModel: config.ai8DefaultModel,
             requestTimeoutMs: config.ai8RequestTimeoutMs,
             xAppVersion: config.ai8XAppVersion,
+            proxyUrl: config.ai8ProxyUrl,
         });
         clientState.signature = signature;
 

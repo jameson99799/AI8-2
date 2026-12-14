@@ -41,6 +41,52 @@ test("createSession uses a pre-resolved model for manually added models", async 
     assert.equal(session.id, 5);
 });
 
+test("_fetch sends official web-client headers and the configured proxy dispatcher", async (t) => {
+    const originalFetch = global.fetch;
+    let captured;
+    global.fetch = async (url, options) => {
+        captured = { url: String(url), options };
+        return new Response(JSON.stringify({ code: 0, data: { ok: true } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+        });
+    };
+    t.after(() => { global.fetch = originalFetch; });
+
+    const client = new AI8Client({
+        authToken: "test-token",
+        baseUrl: "https://example.com/api",
+        proxyUrl: "http://127.0.0.1:7890",
+    });
+    await client._fetch("/chat/session", { method: "POST", body: { model: "chat::m1" } });
+
+    assert.equal(captured.options.headers["X-APP-VERSION"], "3.5.2");
+    assert.equal(captured.options.headers["X-Locale"], "zh-CN");
+    assert.match(captured.options.headers["User-Agent"], /Chrome/);
+    assert.equal(captured.options.headers.Origin, "https://ai8.rcouyi.com");
+    assert.match(captured.options.headers.Referer, /^https:\/\/ai8\.rcouyi\.com\//);
+    assert.ok(captured.options.dispatcher);
+    assert.equal(captured.options.dispatcher.constructor.name, "ProxyAgent");
+});
+
+test("requestJson reports EdgeOne block pages instead of a generic non-JSON error", async () => {
+    const client = createClient();
+    client._fetch = async () => new Response(
+        "<html><title>567</title><body>请求已被站点的安全策略拦截 Tencent Cloud EdgeOne</body></html>",
+        { status: 567, headers: { "content-type": "text/html; charset=utf-8" } },
+    );
+
+    await assert.rejects(
+        client.requestJson("/chat/session", { method: "POST", body: { model: "chat::m1" } }),
+        error => {
+            assert.match(error.message, /EdgeOne/);
+            assert.match(error.message, /AI8_PROXY_URL/);
+            assert.equal(error.status, 502);
+            return true;
+        },
+    );
+});
+
 test("AI8 auth-expired business errors are normalized to 401 even when upstream HTTP status is 200", () => {
     const client = createClient();
 
