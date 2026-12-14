@@ -491,26 +491,21 @@ class AI8Client {
             return this._drawModelsCache.models;
         }
 
-        // The scrape walks a sequential chain (page HTML -> app bundle -> each
-        // draw chunk) that can take tens of seconds. Concurrent background
-        // callers join the in-flight task instead of stacking new chains.
-        if (!forceRefresh && this._drawScrapeTask) {
+        // Background and manual callers share the in-flight template request.
+        if (this._drawScrapeTask) {
             return this._drawScrapeTask;
         }
 
         const task = this._loadDrawModels().finally(() => {
             this._drawScrapeTask = null;
         });
-        if (!forceRefresh) {
-            this._drawScrapeTask = task;
-        }
+        this._drawScrapeTask = task;
         return task;
     }
 
     /**
-     * Prefers the official /draw/template catalog, then the legacy page scrape,
-     * then the built-in list. The template is authoritative: it drops versions
-     * the service removed (e.g. dall-e-3) and exposes newly added ones.
+     * Fetch the official catalog directly. On failure keep the previous list;
+     * website bundle scraping must not extend a model refresh by tens of seconds.
      */
     async _loadDrawModels() {
         try {
@@ -519,23 +514,16 @@ class AI8Client {
             });
             const models = parseDrawModelsFromTemplate(template);
             if (models.length >= 5) {
+                this._drawModelsError = null;
                 this._drawModelsCache = { models, timestamp: Date.now() };
                 return models;
             }
+            throw new Error("绘图目录为空或格式异常");
         } catch (error) {
-            // Fall through to the page scrape / built-in list.
+            this._drawModelsError = error.message || String(error);
         }
 
-        try {
-            const models = await this._scrapeDrawModels();
-            if (models.length >= 5) {
-                this._drawModelsCache = { models, timestamp: Date.now() };
-                return models;
-            }
-        } catch (error) {
-            // Fall through to the built-in list.
-        }
-
+        if (this._drawModelsCache?.models?.length) return this._drawModelsCache.models;
         this._drawModelsCache = {
             models: AI8_DRAW_MODELS.map(entry => ({ ...entry })),
             timestamp: Date.now(),

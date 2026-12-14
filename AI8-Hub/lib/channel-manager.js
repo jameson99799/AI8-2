@@ -462,6 +462,7 @@ function invalidateModelPool() {
 
 let modelRefreshTask = null;
 let modelRefreshForced = false;
+let modelRefreshSource = null;
 let modelPoolWarnings = [];
 
 function getModelPoolWarnings() {
@@ -472,18 +473,19 @@ function serveAggregatedModels(config, forAdmin) {
     return filterCachedModels(withCustomModels(modelCache.models, config), config, forAdmin);
 }
 
-function startAggregation(client, config, logger, forAdmin, forceRefresh) {
-    const task = aggregateUpstreamModels(client, config, logger, forAdmin, forceRefresh).finally(() => {
+function startAggregation(client, config, logger, forAdmin, forceRefresh, source = null) {
+    const task = aggregateUpstreamModels(client, config, logger, forAdmin, forceRefresh, source).finally(() => {
         if (modelRefreshTask === task) {
             modelRefreshTask = null;
         }
     });
     modelRefreshTask = task;
     modelRefreshForced = forceRefresh;
+    modelRefreshSource = source;
     return task;
 }
 
-async function fetchAggregatedModels(client, config, forceRefresh, logger, forAdmin = false) {
+async function fetchAggregatedModels(client, config, forceRefresh, logger, forAdmin = false, source = null) {
     const cachePopulated = modelCache.models.length > 0;
     const cacheFresh = cachePopulated && Date.now() - modelCache.timestamp < modelCache.ttl;
 
@@ -497,12 +499,12 @@ async function fetchAggregatedModels(client, config, forceRefresh, logger, forAd
     // task instead of stacking duplicate upstream fetches.
     if (forceRefresh) {
         if (modelRefreshTask) {
-            const alreadyForced = modelRefreshForced;
+            const alreadyForced = modelRefreshForced && (!modelRefreshSource || modelRefreshSource === source);
             await modelRefreshTask;
             if (alreadyForced) return serveAggregatedModels(config, forAdmin);
-            return fetchAggregatedModels(client, config, true, logger, forAdmin);
+            return fetchAggregatedModels(client, config, true, logger, forAdmin, source);
         }
-        await startAggregation(client, config, logger, forAdmin, true);
+        await startAggregation(client, config, logger, forAdmin, true, source);
         return serveAggregatedModels(config, forAdmin);
     }
 
@@ -523,16 +525,20 @@ async function fetchAggregatedModels(client, config, forceRefresh, logger, forAd
     return serveAggregatedModels(config, forAdmin);
 }
 
-async function aggregateUpstreamModels(client, config, logger, forAdmin = false, forceRefresh = false) {
+async function aggregateUpstreamModels(client, config, logger, forAdmin = false, forceRefresh = false, source = null) {
     const fetchTasks = [];
     const warnings = [];
+    const includes = name => !source || source === name;
+    const ai8Requested = includes("ai8") && config.ai8Enabled !== false;
+    const gptallRequested = includes("gptall") && config.gptallEnabled !== false && config.gptallAuthToken;
+    const freegptRequested = includes("freegpt") && config.freegptEnabled !== false && config.freegptUuid;
     // Admin listings may inspect the catalog before the channel is enabled so
     // the whitelist/blacklist can be prepared. Client listings stay hidden
     // until the channel is actually turned on.
     const lssRequested =
-        Boolean(config.lsshirtaiAuthToken) && (config.lsshirtaiEnabled === true || forAdmin === true);
+        includes("lsshirtai") && Boolean(config.lsshirtaiAuthToken) && (config.lsshirtaiEnabled === true || forAdmin === true);
 
-    if (config.ai8Enabled !== false) {
+    if (ai8Requested) {
         fetchTasks.push(
             client.fetchModels({ forceRefresh })
                 .then(rawAi8Models => rawAi8Models.map(m => ({ ...m })))
@@ -549,21 +555,21 @@ async function aggregateUpstreamModels(client, config, logger, forAdmin = false,
         );
         if (typeof client.fetchDrawModels === "function") {
             if (forceRefresh) {
-                // Manual refresh: wait for the real scrape so the admin sees
-                // genuinely fresh data.
+                // Manual refresh waits for the official template endpoint.
                 fetchTasks.push(
                     client.fetchDrawModels(true)
-                        .then(drawModels => (Array.isArray(drawModels) && drawModels.length > 0 ? drawModels : AI8_DRAW_MODELS))
+                        .then(drawModels => {
+                            if (client._drawModelsError) warnings.push({ source: "ai8", message: `AI8 绘图目录刷新失败：${client._drawModelsError}。当前显示缓存或内置列表。` });
+                            return Array.isArray(drawModels) && drawModels.length > 0 ? drawModels : AI8_DRAW_MODELS;
+                        })
                         .catch(e => {
-                            if (logger) logger.warn("Failed to scrape AI8 draw models", { error: String(e) });
+                            if (logger) logger.warn("Failed to fetch AI8 draw models", { error: String(e) });
                             return AI8_DRAW_MODELS;
                         })
                 );
             } else {
-                // Automatic refresh: the scrape chain (page -> app bundle ->
-                // each chunk, sequential, 15s timeout each) can take 30s+, so
-                // serve the known list right away and scrape in the
-                // background; the next aggregation picks up the result.
+                // Automatic refresh serves the known list while the official
+                // template loads in the background.
                 const knownDrawModels = client._drawModelsCache?.models?.length > 0
                     ? client._drawModelsCache.models
                     : AI8_DRAW_MODELS;
@@ -577,9 +583,9 @@ async function aggregateUpstreamModels(client, config, logger, forAdmin = false,
         }
     }
 
-    if (config.gptallEnabled !== false && config.gptallAuthToken) {
+    if (gptallRequested) {
         fetchTasks.push(
-            getGptAllModelClient(config).fetchModels()
+            getGptAllModelClient(config).fetchModels({ forceRefresh })
                 .then(gptallModels => gptallModels || [])
                 .catch(e => {
                     if (logger) logger.warn("Failed to fetch gpt-all models", { error: String(e) });
@@ -588,9 +594,9 @@ async function aggregateUpstreamModels(client, config, logger, forAdmin = false,
         );
     }
 
-    if (config.freegptEnabled !== false && config.freegptUuid) {
+    if (freegptRequested) {
         fetchTasks.push(
-            getFreeGptModelClient(config).fetchModels()
+            getFreeGptModelClient(config).fetchModels({ forceRefresh })
                 .then(freegptModels => freegptModels || [])
                 .catch(e => {
                     if (logger) logger.warn("Failed to fetch freegpt models", { error: String(e) });
@@ -601,7 +607,7 @@ async function aggregateUpstreamModels(client, config, logger, forAdmin = false,
 
     if (lssRequested) {
         fetchTasks.push(
-            getLssModelClient(config).fetchModels()
+            getLssModelClient(config).fetchModels({ forceRefresh })
                 .then(lssModels => (lssModels || []).filter(isLssChatModel))
                 .catch(e => {
                     if (logger) logger.warn("Failed to fetch lsshirtai models", { error: String(e) });
@@ -613,18 +619,14 @@ async function aggregateUpstreamModels(client, config, logger, forAdmin = false,
     // UnlimitedAI publishes no model catalog; its model list is built in.
     // Admin listings can preview it before the channel is enabled.
     const unlimitedaiRequested =
-        config.unlimitedaiEnabled === true || forAdmin === true;
+        includes("unlimitedai") && (config.unlimitedaiEnabled === true || forAdmin === true);
     if (unlimitedaiRequested) {
         fetchTasks.push(Promise.resolve(UnlimitedAIClient.UNLIMITAI_MODELS.map(model => ({ ...model }))));
     }
 
     const customChannelTasks = (config.customChannels || [])
-        .filter(channel => channel.enabled)
+        .filter(channel => channel.enabled && includes(channel.name))
         .map(channel => fetchCustomChannelModels(channel, logger));
-
-    const ai8Requested = config.ai8Enabled !== false;
-    const gptallRequested = config.gptallEnabled !== false && config.gptallAuthToken;
-    const freegptRequested = config.freegptEnabled !== false && config.freegptUuid;
 
     // Run ai8, gptall, freegpt and all custom channels in parallel.
     // Resolve by index instead of positional destructuring so an absent gptall
@@ -757,15 +759,15 @@ async function aggregateUpstreamModels(client, config, logger, forAdmin = false,
     }
 
     modelCache = {
-        models: allModels,
-        timestamp: Date.now(),
+        models: source ? [...modelCache.models.filter(model => model._source !== source), ...allModels] : allModels,
+        timestamp: source ? modelCache.timestamp : Date.now(),
         ttl: modelCache.ttl
     };
-    modelPoolWarnings = warnings;
+    modelPoolWarnings = source ? [...modelPoolWarnings.filter(warning => warning.source !== source), ...warnings] : warnings;
 
     clearResolutionCache();
 
-    return filterCachedModels(withCustomModels(allModels, config), config, forAdmin);
+    return serveAggregatedModels(config, forAdmin);
 }
 
 function filterCachedModels(models, config, forAdmin) {

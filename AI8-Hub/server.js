@@ -248,7 +248,11 @@ app.get("/admin/api/models", requireAdminAuth, asyncHandler(async (req, res) => 
     const config = getConfig();
     const client = getClient();
     const forceRefresh = parseBoolean(req.query.refresh, false);
-    const models = await fetchAggregatedModels(client, config, forceRefresh, logger, true);
+    const source = typeof req.query.source === "string" ? req.query.source : null;
+    if (source && !["ai8", "gptall", "freegpt", "lsshirtai", "unlimitedai", ...(config.customChannels || []).map(channel => channel.name)].includes(source)) {
+        throw createHttpError(400, "未知模型渠道");
+    }
+    const models = await fetchAggregatedModels(client, config, forceRefresh, logger, true, source);
 
     res.json({
         count: models.length,

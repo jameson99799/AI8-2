@@ -7,6 +7,37 @@ const pool = require("../lib/channel-manager");
 
 const config = { ai8Enabled: true, gptallEnabled: false, freegptEnabled: false, customChannels: [] };
 
+test("channel refresh skips unrelated upstreams and preserves their model lists", async () => {
+    pool.invalidateModelPool();
+    let value = "chat::old";
+    const client = { fetchModels: async () => [{ value }] };
+    const scopedConfig = { ...config, customChannels: [{ name: "slow", enabled: true, baseUrl: "https://slow.invalid", apiKey: "test" }] };
+    const original = global.fetch;
+    let requests = 0;
+    global.fetch = async () => new Response(JSON.stringify({ data: [{ id: "other-model" }] }));
+    try {
+        await pool.fetchAggregatedModels(client, scopedConfig, true, null, true);
+        value = "chat::new";
+        global.fetch = async () => { requests++; throw new Error("unrelated"); };
+        const models = await pool.fetchAggregatedModels(client, scopedConfig, true, null, true, "ai8");
+        assert.equal(requests, 0);
+        assert.ok(models.some(m => m.origId === "chat::new"));
+        assert.ok(!models.some(m => m.origId === "chat::old"));
+        assert.ok(models.some(m => m.value === "other-model【slow】"));
+    } finally { global.fetch = original; }
+});
+
+test("draw template failures use the last catalog without blocking on website scraping", async () => {
+    const client = new AI8Client({ authToken: "test" });
+    const previous = [{ model: "mj", version: "mj" }];
+    client._drawModelsCache = { models: previous, timestamp: 0 };
+    client.requestJson = async () => { throw new Error("timeout"); };
+    let scraped = false;
+    client._scrapeDrawModels = async () => { scraped = true; return []; };
+    assert.deepEqual(await client.fetchDrawModels(true), previous);
+    assert.equal(scraped, false);
+});
+
 test("invalid or empty chat catalogs do not poison the last valid template", async () => {
     for (const invalid of [{}, { models: [] }, { models: [{ label: "missing id" }] }]) {
         const client = new AI8Client({ authToken: "test" });

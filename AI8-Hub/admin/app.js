@@ -1069,7 +1069,7 @@ window.refreshChannelModelPool = async function(btn) {
     btn.disabled = true;
     btn.textContent = "获取中...";
     try {
-        const payload = await requestJson("/admin/api/models?refresh=true");
+        const payload = await requestJson(`/admin/api/models?refresh=true&source=${encodeURIComponent(channelSourceKey(sourceId))}`);
         state.models = Array.isArray(payload.data) ? payload.data : [];
         renderGlobalModels(state.models);
         renderChannelModelChecklist();

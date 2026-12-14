@@ -19,6 +19,7 @@ const DEPLETED_MESSAGE =
     "https://ai.studio/projects to manage your project and billing.";
 
 const upstreamState = {
+    otherModelRequests: 0,
     templateError: null,
     sessionStatus: 200,
     sessionPayload: { code: 0, data: { id: 4242, model: "openai_chat::stream-test-model", uid: 1 } },
@@ -35,6 +36,10 @@ const mockUpstream = http.createServer((req, res) => {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify(payload));
     };
+    if (url.pathname === "/slow/v1/models") {
+        upstreamState.otherModelRequests++;
+        return setTimeout(() => sendJson({ data: [{ id: "other-model" }] }), 350);
+    }
 
     if (url.pathname === "/api/chat/tmpl") {
         if (upstreamState.templateError) return sendJson({ code: 1001, err: upstreamState.templateError });
@@ -130,7 +135,7 @@ test("upstream failures during a stream surface the real message and a clean end
             ai8BaseUrl: `http://127.0.0.1:${mockPort}/api`,
             ai8DefaultModel: "openai_chat::stream-test-model",
             apiKeys: "",
-            customChannels: [],
+            customChannels: [{ name: "slow", enabled: true, baseUrl: `http://127.0.0.1:${mockPort}/slow`, apiKey: "test-key" }],
             gptallEnabled: false,
             freegptEnabled: false,
             lsshirtaiEnabled: false,
@@ -166,6 +171,19 @@ test("upstream failures during a stream surface the real message and a clean end
         }
         const recovered = await (await fetch(url)).json();
         assert.deepEqual(recovered.warnings, []);
+    });
+
+    await t.test("channel refresh does not wait for or fetch an unrelated channel", async () => {
+        const before = upstreamState.otherModelRequests;
+        const started = Date.now();
+        const response = await fetch(`http://127.0.0.1:${hubPort}/admin/api/models?token=test-admin&refresh=true&source=ai8`);
+        const payload = await response.json();
+        const elapsed = Date.now() - started;
+        assert.equal(response.status, 200);
+        assert.equal(upstreamState.otherModelRequests, before);
+        assert.ok(payload.data.some(model => model.value === "other-model【slow】"));
+        assert.ok(payload.data.some(model => model.origId === "openai_chat::stream-test-model"));
+        console.log(`Scoped AI8 refresh: ${elapsed}ms; unrelated channel delay: 350ms`);
     });
 
     const post = body =>
