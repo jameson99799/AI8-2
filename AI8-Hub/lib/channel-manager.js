@@ -1156,6 +1156,51 @@ async function fetchCustomChannelModels(channel, logger) {
     return { channel, models: [] };
 }
 
+/**
+ * Extracts a human-readable message from arbitrary upstream error bodies.
+ * Relays differ: OpenAI uses { error: { message } }, others use { code, msg },
+ * { detail }, plain text, or an empty body. Clients such as Cherry Studio
+ * only read error.message, so an empty extraction shows as a blank error.
+ */
+function extractUpstreamErrorMessage(status, rawBody) {
+    const text = typeof rawBody === "string" ? rawBody.trim() : "";
+    if (text) {
+        try {
+            const parsed = JSON.parse(text);
+            const candidates = [
+                parsed?.error?.message,
+                typeof parsed?.error === "string" ? parsed.error : null,
+                parsed?.message,
+                parsed?.msg,
+                parsed?.detail,
+                parsed?.error_msg,
+                typeof parsed?.details === "string" ? parsed.details : null,
+                parsed?.data?.message,
+                parsed?.data?.msg,
+            ];
+            for (const candidate of candidates) {
+                if (typeof candidate === "string" && candidate.trim()) {
+                    return candidate.trim();
+                }
+                if (candidate && typeof candidate === "object") {
+                    try {
+                        const serialized = JSON.stringify(candidate);
+                        if (serialized && serialized !== "{}" && serialized !== "null") {
+                            return serialized;
+                        }
+                    } catch {
+                        // ignore unserializable values
+                    }
+                }
+            }
+        } catch {
+            // Not JSON: fall through and use the raw text.
+        }
+        return text.slice(0, 500);
+    }
+    return `Upstream returned HTTP ${status} with an empty response body`;
+}
+
 async function proxyToCustomChannel(req, res, targetChannel, actualModel, body, buildErrorPayload, isNativeClaude = false, logger = null) {
     let safeBase = targetChannel.baseUrl.trim().replace(/\/+$/, "");
     
@@ -1354,7 +1399,16 @@ async function proxyToCustomChannel(req, res, targetChannel, actualModel, body, 
             });
         }
         if (lastFailure && !lastFailure.network && !res.headersSent) {
-            res.status(lastFailure.status).send(lastFailure.body);
+            const status = lastFailure.status || 502;
+            const message = extractUpstreamErrorMessage(status, lastFailure.body);
+            const type = status >= 500 ? "server_error" : "invalid_request_error";
+            if (isNativeClaude) {
+                res.status(status).json({ type: "error", error: { type, message } });
+            } else if (typeof buildErrorPayload === "function") {
+                res.status(status).json(buildErrorPayload(status, message, type));
+            } else {
+                res.status(status).json({ error: { message, type } });
+            }
         } else if (lastFailure) {
             // All attempts died on network errors: surface via the generic
             // 502 path below.
