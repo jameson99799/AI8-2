@@ -4,7 +4,7 @@ const GptAllClient = require("./gptall-client");
 const FreeGptClient = require("./freegpt-client");
 const AI8Client = require("./ai8-client");
 const UnlimitedAIClient = require("./unlimitedai-client");
-const { isUnsupportedTemperatureError } = require("./temperature-compat");
+const { findUnsupportedSamplingParameter } = require("./temperature-compat");
 const { AI8_DRAW_MODELS } = AI8Client;
 
 const LSS_CHANNEL_NAME = "lsshirtai";
@@ -1271,7 +1271,7 @@ async function proxyToCustomChannel(req, res, targetChannel, actualModel, body, 
 
             let upstreamRes = null;
             let errText = "";
-            let allowTemperatureRetry = Object.prototype.hasOwnProperty.call(proxyBody, "temperature");
+            let samplingRetries = 0;
             while (true) {
                 try {
                     upstreamRes = await fetch(endpoint, {
@@ -1303,23 +1303,28 @@ async function proxyToCustomChannel(req, res, targetChannel, actualModel, body, 
                 }
 
                 errText = await upstreamRes.text();
-                if (allowTemperatureRetry && isUnsupportedTemperatureError(upstreamRes.status, errText)) {
-                    // Reasoning models may only accept the default temperature
-                    // (1). Clients such as Cherry Studio send 0.69 by default,
-                    // so drop temperature and retry once.
-                    allowTemperatureRetry = false;
-                    delete proxyBody.temperature;
-                    if (logger) {
-                        logger.warn("Custom channel retrying without unsupported temperature", {
-                            channel: channelLabel,
-                            model: actualModel,
-                            key: keyLabel,
-                            attempt: `${attempt}/${maxAttempts}`,
-                            status: upstreamRes.status,
-                        });
+                if (samplingRetries < 5) {
+                    const present = new Set(Object.keys(proxyBody));
+                    const unsupportedParam = findUnsupportedSamplingParameter(upstreamRes.status, errText, present);
+                    if (unsupportedParam) {
+                        // Reasoning models may reject non-default sampling
+                        // parameters (Cherry Studio sends temperature/top_p).
+                        // Drop the rejected parameter and retry.
+                        samplingRetries += 1;
+                        delete proxyBody[unsupportedParam];
+                        if (logger) {
+                            logger.warn("Custom channel retrying without unsupported parameter", {
+                                channel: channelLabel,
+                                model: actualModel,
+                                key: keyLabel,
+                                attempt: `${attempt}/${maxAttempts}`,
+                                status: upstreamRes.status,
+                                parameter: unsupportedParam,
+                            });
+                        }
+                        upstreamRes = null;
+                        continue;
                     }
-                    upstreamRes = null;
-                    continue;
                 }
                 break;
             }

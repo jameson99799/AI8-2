@@ -1,6 +1,6 @@
 "use strict";
 
-const { isUnsupportedTemperatureError } = require("./temperature-compat");
+const { findUnsupportedSamplingParameter } = require("./temperature-compat");
 
 let UndiciProxyAgent = null;
 try {
@@ -743,28 +743,37 @@ class AI8Client {
             payload.maxToken = Number(options.maxToken);
         }
 
-        return this._requestJsonWithTemperatureFallback("/chat/session", payload, {
+        return this._requestJsonWithSamplingFallback("/chat/session", payload, {
             method: "POST",
         });
     }
 
     /**
-     * Sends a JSON request; if the target model only accepts its default
-     * temperature and rejects the caller's value, retries once without it.
+     * Sends a JSON request; if the target model rejects a client-supplied
+     * sampling parameter (temperature, top_p, ...), removes it and retries.
      */
-    async _requestJsonWithTemperatureFallback(path, payload, options = {}) {
-        try {
-            return await this.requestJson(path, { ...options, body: payload });
-        } catch (error) {
-            const hasTemperature = payload && typeof payload === "object" &&
-                Object.prototype.hasOwnProperty.call(payload, "temperature");
-            if (!hasTemperature ||
-                !isUnsupportedTemperatureError(error?.status, error?.message || String(error))) {
-                throw error;
+    async _requestJsonWithSamplingFallback(path, payload, options = {}) {
+        let body = payload;
+        for (let attempt = 0; attempt < 5; attempt++) {
+            try {
+                return await this.requestJson(path, { ...options, body });
+            } catch (error) {
+                const present = body && typeof body === "object"
+                    ? new Set(Object.keys(body))
+                    : new Set();
+                const unsupportedParam = findUnsupportedSamplingParameter(
+                    error?.status,
+                    error?.message || String(error),
+                    present
+                );
+                if (!unsupportedParam) {
+                    throw error;
+                }
+                const { [unsupportedParam]: _removed, ...rest } = body;
+                body = rest;
             }
-            const { temperature, ...rest } = payload;
-            return this.requestJson(path, { ...options, body: rest });
         }
+        return this.requestJson(path, { ...options, body });
     }
 
     buildSessionUpdatePayload(session, patch = {}) {
@@ -812,7 +821,7 @@ class AI8Client {
         }
 
         const payload = this.buildSessionUpdatePayload(session, patch);
-        return this._requestJsonWithTemperatureFallback(`/chat/session/${sessionId}`, payload, {
+        return this._requestJsonWithSamplingFallback(`/chat/session/${sessionId}`, payload, {
             method: "PUT",
         });
     }

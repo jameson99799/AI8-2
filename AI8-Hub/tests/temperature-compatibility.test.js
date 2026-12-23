@@ -53,6 +53,8 @@ const mockUpstream = http.createServer(async (req, res) => {
             model: body.model,
             hasTemperature: Object.prototype.hasOwnProperty.call(body, "temperature"),
             temperature: body.temperature,
+            hasTopP: Object.prototype.hasOwnProperty.call(body, "top_p"),
+            topP: body.top_p,
             stream: Boolean(body.stream),
         });
 
@@ -71,6 +73,18 @@ const mockUpstream = http.createServer(async (req, res) => {
                     type: "invalid_request_error",
                     param: "temperature",
                     code: "unsupported_value",
+                },
+            }));
+        }
+
+        if (body.model === "reasoning-model" && Object.prototype.hasOwnProperty.call(body, "top_p")) {
+            res.writeHead(400, { "content-type": "application/json" });
+            return res.end(JSON.stringify({
+                error: {
+                    message: "Unsupported parameter: 'top_p' is not supported with this model.",
+                    type: "invalid_request_error",
+                    param: "top_p",
+                    code: "unsupported_parameter",
                 },
             }));
         }
@@ -215,6 +229,37 @@ test("custom channel drops unsupported temperature once and keeps other errors i
         const calls = await records();
         assert.equal(calls.length, 2);
         assert.equal(calls[1].hasTemperature, false);
+    });
+
+    await t.test("Cherry Studio top_p is dropped and retried", async () => {
+        mockState.requests = [];
+        const response = await chat({
+            model: "reasoning-model【chan】",
+            top_p: 0.95,
+            messages: [{ role: "user", content: "hi" }],
+        });
+        assert.equal(response.status, 200);
+        const calls = await records();
+        assert.equal(calls.length, 2);
+        assert.equal(calls[0].topP, 0.95);
+        assert.equal(calls[1].hasTopP, false);
+    });
+
+    await t.test("temperature and top_p are both removed sequentially", async () => {
+        mockState.requests = [];
+        const response = await chat({
+            model: "reasoning-model【chan】",
+            temperature: 0.69,
+            top_p: 0.95,
+            messages: [{ role: "user", content: "hi" }],
+        });
+        assert.equal(response.status, 200);
+        const calls = await records();
+        assert.equal(calls.length, 3);
+        assert.equal(calls[0].hasTemperature, true);
+        assert.equal(calls[1].hasTemperature, false);
+        assert.equal(calls[2].hasTemperature, false);
+        assert.equal(calls[2].hasTopP, false);
     });
 
     await t.test("unrelated 400 errors are returned as-is without retry", async () => {
