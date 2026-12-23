@@ -117,6 +117,29 @@ test("template fetch does not retry a caller abort", async () => {
     assert.equal(calls, 1);
 });
 
+test("createSession retries without temperature when the model rejects a custom temperature", async () => {
+    const client = createClient();
+    const seenTemperatures = [];
+    client.requestJson = async (reqPath, options) => {
+        seenTemperatures.push(options.body.temperature);
+        if (Object.prototype.hasOwnProperty.call(options.body, "temperature")) {
+            const error = new Error(
+                "Unsupported value: 'temperature' does not support 0.69 with this model. Only the default (1) value is supported."
+            );
+            error.status = 400;
+            throw error;
+        }
+        return { id: 7 };
+    };
+
+    const session = await client.createSession({
+        resolvedModel: { value: "chat::m1" },
+        temperature: 0.69,
+    });
+    assert.equal(session.id, 7);
+    assert.deepEqual(seenTemperatures, [0.69, undefined]);
+});
+
 test("AI8 auth-expired business errors are normalized to 401 even when upstream HTTP status is 200", () => {
     const client = createClient();
 

@@ -4,6 +4,7 @@ const GptAllClient = require("./gptall-client");
 const FreeGptClient = require("./freegpt-client");
 const AI8Client = require("./ai8-client");
 const UnlimitedAIClient = require("./unlimitedai-client");
+const { isUnsupportedTemperatureError } = require("./temperature-compat");
 const { AI8_DRAW_MODELS } = AI8Client;
 
 const LSS_CHANNEL_NAME = "lsshirtai";
@@ -1223,28 +1224,62 @@ async function proxyToCustomChannel(req, res, targetChannel, actualModel, body, 
                 }
             }
 
-            let upstreamRes;
-            try {
-                upstreamRes = await fetch(endpoint, {
-                    method: "POST",
-                    headers: reqHeaders,
-                    body: JSON.stringify(proxyBody),
-                    signal: abortController.signal
-                });
-            } catch (fetchError) {
-                if (abortController.signal.aborted) {
-                    throw fetchError;
-                }
-                lastFailure = { status: 502, body: fetchError.message, network: true };
-                if (logger) {
-                    logger.warn("Custom channel key attempt failed", {
-                        channel: channelLabel,
-                        model: actualModel,
-                        key: keyLabel,
-                        attempt: `${attempt}/${maxAttempts}`,
-                        error: fetchError.message,
+            let upstreamRes = null;
+            let errText = "";
+            let allowTemperatureRetry = Object.prototype.hasOwnProperty.call(proxyBody, "temperature");
+            while (true) {
+                try {
+                    upstreamRes = await fetch(endpoint, {
+                        method: "POST",
+                        headers: reqHeaders,
+                        body: JSON.stringify(proxyBody),
+                        signal: abortController.signal
                     });
+                } catch (fetchError) {
+                    if (abortController.signal.aborted) {
+                        throw fetchError;
+                    }
+                    lastFailure = { status: 502, body: fetchError.message, network: true };
+                    if (logger) {
+                        logger.warn("Custom channel key attempt failed", {
+                            channel: channelLabel,
+                            model: actualModel,
+                            key: keyLabel,
+                            attempt: `${attempt}/${maxAttempts}`,
+                            error: fetchError.message,
+                        });
+                    }
+                    upstreamRes = null;
+                    break;
                 }
+
+                if (upstreamRes.ok) {
+                    break;
+                }
+
+                errText = await upstreamRes.text();
+                if (allowTemperatureRetry && isUnsupportedTemperatureError(upstreamRes.status, errText)) {
+                    // Reasoning models may only accept the default temperature
+                    // (1). Clients such as Cherry Studio send 0.69 by default,
+                    // so drop temperature and retry once.
+                    allowTemperatureRetry = false;
+                    delete proxyBody.temperature;
+                    if (logger) {
+                        logger.warn("Custom channel retrying without unsupported temperature", {
+                            channel: channelLabel,
+                            model: actualModel,
+                            key: keyLabel,
+                            attempt: `${attempt}/${maxAttempts}`,
+                            status: upstreamRes.status,
+                        });
+                    }
+                    upstreamRes = null;
+                    continue;
+                }
+                break;
+            }
+
+            if (!upstreamRes) {
                 continue;
             }
 
@@ -1296,7 +1331,6 @@ async function proxyToCustomChannel(req, res, targetChannel, actualModel, body, 
                 return;
             }
 
-            const errText = await upstreamRes.text();
             lastFailure = { status: upstreamRes.status, body: errText };
             if (logger) {
                 logger.warn("Custom channel key rejected, rotating to next key", {

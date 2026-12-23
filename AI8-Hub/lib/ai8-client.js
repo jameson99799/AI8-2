@@ -1,5 +1,7 @@
 "use strict";
 
+const { isUnsupportedTemperatureError } = require("./temperature-compat");
+
 let UndiciProxyAgent = null;
 try {
     UndiciProxyAgent = require("undici").ProxyAgent;
@@ -741,10 +743,28 @@ class AI8Client {
             payload.maxToken = Number(options.maxToken);
         }
 
-        return this.requestJson("/chat/session", {
-            body: payload,
+        return this._requestJsonWithTemperatureFallback("/chat/session", payload, {
             method: "POST",
         });
+    }
+
+    /**
+     * Sends a JSON request; if the target model only accepts its default
+     * temperature and rejects the caller's value, retries once without it.
+     */
+    async _requestJsonWithTemperatureFallback(path, payload, options = {}) {
+        try {
+            return await this.requestJson(path, { ...options, body: payload });
+        } catch (error) {
+            const hasTemperature = payload && typeof payload === "object" &&
+                Object.prototype.hasOwnProperty.call(payload, "temperature");
+            if (!hasTemperature ||
+                !isUnsupportedTemperatureError(error?.status, error?.message || String(error))) {
+                throw error;
+            }
+            const { temperature, ...rest } = payload;
+            return this.requestJson(path, { ...options, body: rest });
+        }
     }
 
     buildSessionUpdatePayload(session, patch = {}) {
@@ -792,8 +812,7 @@ class AI8Client {
         }
 
         const payload = this.buildSessionUpdatePayload(session, patch);
-        return this.requestJson(`/chat/session/${sessionId}`, {
-            body: payload,
+        return this._requestJsonWithTemperatureFallback(`/chat/session/${sessionId}`, payload, {
             method: "PUT",
         });
     }
