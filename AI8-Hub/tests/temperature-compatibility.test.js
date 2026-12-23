@@ -65,7 +65,7 @@ const mockUpstream = http.createServer(async (req, res) => {
             }));
         }
 
-        if (body.model === "reasoning-model" && body.temperature !== undefined && Number(body.temperature) !== 1) {
+        if (String(body.model || "").startsWith("reasoning") && body.temperature !== undefined && Number(body.temperature) !== 1) {
             res.writeHead(400, { "content-type": "application/json" });
             return res.end(JSON.stringify({
                 error: {
@@ -77,7 +77,7 @@ const mockUpstream = http.createServer(async (req, res) => {
             }));
         }
 
-        if (body.model === "reasoning-model" && Object.prototype.hasOwnProperty.call(body, "top_p")) {
+        if (String(body.model || "").startsWith("reasoning") && Object.prototype.hasOwnProperty.call(body, "top_p")) {
             res.writeHead(400, { "content-type": "application/json" });
             return res.end(JSON.stringify({
                 error: {
@@ -204,7 +204,7 @@ test("custom channel drops unsupported temperature once and keeps other errors i
     await t.test("Cherry Studio temperature 0.69 is retried without temperature", async () => {
         mockState.requests = [];
         const response = await chat({
-            model: "reasoning-model【chan】",
+            model: "reasoning-temp【chan】",
             temperature: 0.69,
             messages: [{ role: "user", content: "hi" }],
         });
@@ -219,7 +219,7 @@ test("custom channel drops unsupported temperature once and keeps other errors i
     await t.test("streaming request also recovers from an unsupported temperature", async () => {
         mockState.requests = [];
         const result = await chat({
-            model: "reasoning-model【chan】",
+            model: "reasoning-stream【chan】",
             temperature: 0.69,
             stream: true,
             messages: [{ role: "user", content: "hi" }],
@@ -234,7 +234,7 @@ test("custom channel drops unsupported temperature once and keeps other errors i
     await t.test("Cherry Studio top_p is dropped and retried", async () => {
         mockState.requests = [];
         const response = await chat({
-            model: "reasoning-model【chan】",
+            model: "reasoning-topp【chan】",
             top_p: 0.95,
             messages: [{ role: "user", content: "hi" }],
         });
@@ -248,7 +248,7 @@ test("custom channel drops unsupported temperature once and keeps other errors i
     await t.test("temperature and top_p are both removed sequentially", async () => {
         mockState.requests = [];
         const response = await chat({
-            model: "reasoning-model【chan】",
+            model: "reasoning-both【chan】",
             temperature: 0.69,
             top_p: 0.95,
             messages: [{ role: "user", content: "hi" }],
@@ -260,6 +260,30 @@ test("custom channel drops unsupported temperature once and keeps other errors i
         assert.equal(calls[1].hasTemperature, false);
         assert.equal(calls[2].hasTemperature, false);
         assert.equal(calls[2].hasTopP, false);
+    });
+
+    await t.test("learned unsupported parameters are omitted on subsequent requests", async () => {
+        mockState.requests = [];
+        // First request teaches the proxy that reasoning-learn【chan】 rejects
+        // temperature and top_p.
+        await chat({
+            model: "reasoning-learn【chan】",
+            temperature: 0.69,
+            top_p: 0.95,
+            messages: [{ role: "user", content: "hi" }],
+        });
+        mockState.requests = [];
+        const response = await chat({
+            model: "reasoning-learn【chan】",
+            temperature: 0.69,
+            top_p: 0.95,
+            messages: [{ role: "user", content: "hi again" }],
+        });
+        assert.equal(response.status, 200);
+        const calls = await records();
+        assert.equal(calls.length, 1, "remembered parameters must be dropped before the first attempt");
+        assert.equal(calls[0].hasTemperature, false);
+        assert.equal(calls[0].hasTopP, false);
     });
 
     await t.test("unrelated 400 errors are returned as-is without retry", async () => {

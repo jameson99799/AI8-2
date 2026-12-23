@@ -444,6 +444,42 @@ let modelCache = {
 
 let resolutionCache = new Map();
 
+// Learned per channel+model sampling parameters that the upstream rejects.
+// Remembering them avoids sending the same doomed request (and its 400 retry)
+// on every call, which also inflates request counts against free-tier limits.
+const learnedUnsupportedSamplingParams = new Map();
+const MAX_LEARNED_SAMPLING_ENTRIES = 500;
+
+function getSamplingParamCacheKey(channel, actualModel) {
+    return `${channel?.baseUrl || ""}::${channel?.name || channel?.id || ""}::${actualModel}`;
+}
+
+function applyLearnedUnsupportedSamplingParams(channel, actualModel, payload) {
+    const learned = learnedUnsupportedSamplingParams.get(getSamplingParamCacheKey(channel, actualModel));
+    if (!learned || !payload || typeof payload !== "object") {
+        return;
+    }
+    for (const param of learned) {
+        delete payload[param];
+    }
+}
+
+function rememberUnsupportedSamplingParam(channel, actualModel, param) {
+    const key = getSamplingParamCacheKey(channel, actualModel);
+    let learned = learnedUnsupportedSamplingParams.get(key);
+    if (!learned) {
+        if (learnedUnsupportedSamplingParams.size >= MAX_LEARNED_SAMPLING_ENTRIES) {
+            const oldestKey = learnedUnsupportedSamplingParams.keys().next().value;
+            if (oldestKey !== undefined) {
+                learnedUnsupportedSamplingParams.delete(oldestKey);
+            }
+        }
+        learned = new Set();
+        learnedUnsupportedSamplingParams.set(key, learned);
+    }
+    learned.add(param);
+}
+
 function clearResolutionCache() {
     resolutionCache = new Map();
 }
@@ -1218,6 +1254,7 @@ async function proxyToCustomChannel(req, res, targetChannel, actualModel, body, 
     }
     
     const proxyBody = { ...body, model: actualModel };
+    applyLearnedUnsupportedSamplingParams(targetChannel, actualModel, proxyBody);
 
     if (!isNativeClaude && Array.isArray(proxyBody.tools)) {
         // Gemini-backed upstreams translate tools into `function_declarations`
@@ -1312,6 +1349,7 @@ async function proxyToCustomChannel(req, res, targetChannel, actualModel, body, 
                         // Drop the rejected parameter and retry.
                         samplingRetries += 1;
                         delete proxyBody[unsupportedParam];
+                        rememberUnsupportedSamplingParam(targetChannel, actualModel, unsupportedParam);
                         if (logger) {
                             logger.warn("Custom channel retrying without unsupported parameter", {
                                 channel: channelLabel,

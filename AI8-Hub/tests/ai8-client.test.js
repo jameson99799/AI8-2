@@ -140,6 +140,30 @@ test("createSession retries without temperature when the model rejects a custom 
     assert.deepEqual(seenTemperatures, [0.69, undefined]);
 });
 
+test("createSession remembers rejected sampling parameters for the same model", async () => {
+    const client = createClient();
+    const calls = [];
+    client.requestJson = async (reqPath, options) => {
+        calls.push({ ...options.body });
+        if (Object.prototype.hasOwnProperty.call(options.body, "temperature")) {
+            const error = new Error(
+                "Unsupported value: 'temperature' does not support 0.69 with this model. Only the default (1) value is supported."
+            );
+            error.status = 400;
+            throw error;
+        }
+        return { id: 8 };
+    };
+
+    await client.createSession({ resolvedModel: { value: "chat::m2" }, temperature: 0.69 });
+    assert.equal(calls.length, 2);
+    calls.length = 0;
+
+    await client.createSession({ resolvedModel: { value: "chat::m2" }, temperature: 0.69 });
+    assert.equal(calls.length, 1);
+    assert.equal(Object.prototype.hasOwnProperty.call(calls[0], "temperature"), false);
+});
+
 test("AI8 auth-expired business errors are normalized to 401 even when upstream HTTP status is 200", () => {
     const client = createClient();
 

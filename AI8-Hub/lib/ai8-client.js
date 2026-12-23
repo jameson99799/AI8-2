@@ -441,6 +441,7 @@ class AI8Client {
             data: null,
             expiresAt: 0,
         };
+        this._learnedUnsupportedSamplingParams = new Map();
         this._drawScrapeTask = null;
 
         if (!this.authToken) {
@@ -754,6 +755,19 @@ class AI8Client {
      */
     async _requestJsonWithSamplingFallback(path, payload, options = {}) {
         let body = payload;
+        const modelKey = payload && typeof payload === "object" && payload.model
+            ? String(payload.model)
+            : "";
+        if (modelKey && body && typeof body === "object") {
+            const learned = this._learnedUnsupportedSamplingParams.get(modelKey);
+            if (learned && learned.size > 0) {
+                body = { ...body };
+                for (const param of learned) {
+                    delete body[param];
+                }
+            }
+        }
+
         for (let attempt = 0; attempt < 5; attempt++) {
             try {
                 return await this.requestJson(path, { ...options, body });
@@ -768,6 +782,14 @@ class AI8Client {
                 );
                 if (!unsupportedParam) {
                     throw error;
+                }
+                if (modelKey) {
+                    let learned = this._learnedUnsupportedSamplingParams.get(modelKey);
+                    if (!learned) {
+                        learned = new Set();
+                        this._learnedUnsupportedSamplingParams.set(modelKey, learned);
+                    }
+                    learned.add(unsupportedParam);
                 }
                 const { [unsupportedParam]: _removed, ...rest } = body;
                 body = rest;
